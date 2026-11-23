@@ -2,7 +2,7 @@
 param(
     [string]$BindHost = "127.0.0.1",
     [int]$Port = 8001,
-    [string]$DbHost = "localhost",
+    [string]$DbHost = "127.0.0.1",
     [ValidateRange(1, 65535)][int]$DbPort,
     [switch]$DisableScheduler
 )
@@ -83,7 +83,7 @@ for requirements_file in (Path("requirements.txt"), Path("requirements-dev.txt")
         if actual != expected.strip():
             sys.exit(1)
 '@
-        & $venvPython -c $pinCheckScript *> $null
+        $pinCheckScript | & $venvPython - *> $null
         $needsDependencyInstall = $LASTEXITCODE -ne 0
     }
 
@@ -125,7 +125,7 @@ print(
     )
 )
 '@
-    $resolvedConfigJson = (& $venvPython -c $readConfigScript $DbPort | Out-String).Trim()
+    $resolvedConfigJson = ($readConfigScript | & $venvPython - $DbPort | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to load DATABASE_URL and ADMIN_API_KEY from the root .env file."
     }
@@ -188,7 +188,7 @@ except Exception as target_error:
         raise
 '@
     Write-Host "Ensuring database exists for DATABASE_URL..."
-    & $venvPython -c $ensureDbScript
+    $ensureDbScript | & $venvPython -
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to ensure database exists. Check DATABASE_URL and Postgres credentials."
     }
