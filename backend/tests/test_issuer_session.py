@@ -6,7 +6,7 @@ from sqlalchemy import select, func
 from app import article_ingest, sources
 from app.config import Settings
 from app.issuer_window import issuer_session
-from app.models import IngestionRun, FeedPollState, RawFeedItem, Source
+from app.models import IngestionRun, RawFeedItem, Source
 
 UTC = timezone.utc
 ENROLL = datetime(2026, 11, 9, 8, tzinfo=UTC)

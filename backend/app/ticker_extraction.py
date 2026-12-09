@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import re
 import threading
 import time
@@ -23,11 +24,10 @@ from app.constants import (
 )
 from app.ticker_context import (
     _build_symbol_keywords as _build_symbol_keywords_impl,
-    _coerce_symbol_keyword_profile as _coerce_symbol_keyword_profile_impl,
-    _matching_validation_keywords as _matching_validation_keywords_impl,
-    _normalize_fund_title_phrase as _normalize_fund_title_phrase_impl,
+    _coerce_symbol_keyword_profile,
+    _matching_validation_keywords,
+    _normalize_fund_title_phrase,
     SymbolKeywordProfile,
-    _text_matches_validation_keywords as _text_matches_validation_keywords_impl,
 )
 from app.sources import (
     get_effective_source_policy,
@@ -83,10 +83,6 @@ def _explicit_exchange_group_symbols(segment: str) -> list[str]:
 
 PAREN_SYMBOL_PATTERN = re.compile(r"\(([A-Z]{1,5})\)")
 TOKEN_PATTERN = re.compile(r"\b[A-Z]{1,5}\b")
-TABLE_CELL_SYMBOL_PATTERN = re.compile(
-    r"<td[^>]*>(?:\s|<[^>]+>)*([A-Z][A-Z0-9\.\-]{0,9})(?:\s|<[^>]+>)*</td>",
-    flags=re.IGNORECASE,
-)
 TIME_CONTEXT_BEFORE_PATTERN = re.compile(
     r"\b\d{1,2}(?:(?::|\.)\d{2})\s*(?:a\.?m\.?|p\.?m\.?)?\s*(?:\(|\[)?\s*$"
     r"|"
@@ -132,8 +128,6 @@ SYMBOL_CLASS_TIMEZONE_OVERLAP = "timezone_overlap"
 SYMBOL_CLASS_AMBIGUOUS_ACRONYM = "ambiguous_acronym"
 SYMBOL_CLASS_COMMON_NOUN = "common_noun"
 
-EVIDENCE_CHANNEL_CONTEXT = "context"
-EVIDENCE_CHANNEL_EXCHANGE = "exchange"
 EVIDENCE_CHANNEL_PAREN = "paren"
 EVIDENCE_CHANNEL_BODY_PAREN = "body_paren"
 EVIDENCE_CHANNEL_TITLE_SUMMARY_TOKEN = "title_summary_token"
@@ -191,32 +185,10 @@ _source_page_cache: OrderedDict[str, tuple[float, str | None]] = OrderedDict()
 _source_page_cache_lock = threading.Lock()
 
 
-def _text_matches_validation_keywords(
-    text_lower: str, keywords: SymbolKeywordProfile | frozenset[str]
-) -> bool:
-    return _text_matches_validation_keywords_impl(text_lower, keywords)
-
-
-def _matching_validation_keywords(
-    text_lower: str, keywords: SymbolKeywordProfile | frozenset[str]
-) -> frozenset[str]:
-    return _matching_validation_keywords_impl(text_lower, keywords)
-
-
 def _build_symbol_keywords(
     ticker_rows: list,
 ) -> dict[str, SymbolKeywordProfile]:
     return _build_symbol_keywords_impl(ticker_rows)
-
-
-def _coerce_symbol_keyword_profile(
-    keywords: SymbolKeywordProfile | frozenset[str] | None,
-) -> SymbolKeywordProfile:
-    return _coerce_symbol_keyword_profile_impl(keywords)
-
-
-def _normalize_fund_title_phrase(raw_value: str | None) -> str:
-    return _normalize_fund_title_phrase_impl(raw_value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,10 +205,8 @@ def _parse_context_symbols(feed_url: str) -> list[str]:
     values = parse_qs(parsed.query).get("s", [])
     symbols: list[str] = []
     for value in values:
-        symbols.extend(
-            [token.strip().upper() for token in value.split(",") if token.strip()]
-        )
-    return symbols
+        symbols.extend(token.strip().upper() for token in value.split(",") if token.strip())
+    return list(dict.fromkeys(symbols))
 
 
 def _is_source_article_url(url: str, hostname_suffix: str) -> bool:
@@ -283,35 +253,18 @@ def _source_page_fetch_requires_network(
     now = now_fn()
     with _source_page_cache_lock:
         cached = _source_page_cache.get(fetch_url)
-        if cached is not None and cached[1] is not None and now-cached[0] <= SOURCE_PAGE_CACHE_TTL_SECONDS:
-            return False
-        store = get_page_access()
-        if store is None:
-            return False
-        try:
-            from datetime import datetime, timezone
-            if store.inspect(fetch_url, config, datetime.fromtimestamp(now, timezone.utc)) is not None:
-                return False
-        except Exception:
-            return False
-        if cached is None:
-            return True
+    if cached is not None:
         fetched_at, cached_html = cached
-        ttl_seconds = (
-            SOURCE_PAGE_CACHE_TTL_SECONDS
-            if cached_html is not None
-            else SOURCE_PAGE_FAILURE_CACHE_TTL_SECONDS
-        )
-        return now - fetched_at > ttl_seconds
-
-
-def _extract_table_cell_symbols_from_html(
-    html_text: str, known_symbols: set[str]
-) -> set[str]:
-    hits: set[str] = set()
-    for symbol in _extract_table_symbol_contexts_from_html(html_text, known_symbols):
-        hits.add(symbol)
-    return hits
+        ttl = SOURCE_PAGE_CACHE_TTL_SECONDS if cached_html is not None else SOURCE_PAGE_FAILURE_CACHE_TTL_SECONDS
+        if now - fetched_at <= ttl:
+            return False
+    store = get_page_access()
+    if store is None:
+        return False
+    try:
+        return store.inspect(fetch_url, config, datetime.fromtimestamp(now, timezone.utc)) is None
+    except Exception:
+        return False
 
 
 def _extract_table_symbol_contexts_from_html(
@@ -335,14 +288,11 @@ def _extract_table_symbol_contexts_from_html(
                 continue
             row_texts: list[str] = []
             row_symbols: set[str] = set()
-            row_has_header = False
-            for tag_name, cell_html in cells:
+            for _, cell_html in cells:
                 cell_text = _html_to_plain_text(cell_html).strip()
                 if not cell_text:
                     continue
                 row_texts.append(cell_text)
-                if tag_name.lower() == "th":
-                    row_has_header = True
                 upper_text = cell_text.upper()
                 if upper_text in known_symbols and upper_text not in STOPWORDS:
                     row_symbols.add(upper_text)
@@ -354,7 +304,7 @@ def _extract_table_symbol_contexts_from_html(
                     symbol = exchange_match.group(1)
                     if symbol in known_symbols and symbol not in STOPWORDS:
                         row_symbols.add(symbol)
-            if row_has_header:
+            if all(tag_name.lower() == "th" for tag_name, _ in cells):
                 header_texts.extend(row_texts)
                 continue
             if not row_symbols:
@@ -416,7 +366,7 @@ def _standard_keyword_support(matched_keywords: frozenset[str]) -> bool:
         return True
     if any(len(keyword) <= 3 for keyword in matched_keywords):
         return True
-    return len(set(matched_keywords)) >= 2
+    return len(matched_keywords) >= 2
 
 
 def _has_timezone_title_summary_support(
@@ -534,10 +484,6 @@ def _accept_candidate(
     )
     combined_matches = title_summary_matches | body_matches
 
-    if candidate.channel == EVIDENCE_CHANNEL_CONTEXT:
-        return ("context", CONFIDENCE_CONTEXT)
-    if candidate.channel == EVIDENCE_CHANNEL_EXCHANGE:
-        return ("exchange", CONFIDENCE_EXCHANGE)
     if candidate.channel == EVIDENCE_CHANNEL_PAREN:
         if candidate.symbol in STOPWORDS and not _standard_keyword_support(combined_matches):
             return None
@@ -755,27 +701,16 @@ def _collect_segment_hits(
     hits: dict[str, tuple[str, float]] = {}
 
     def local_sentence_context(segment: str, start: int, end: int) -> str:
-        before_candidates = [
-            segment.rfind(marker, 0, start)
-            for marker in (".", "!", "?", "\n")
-        ]
-        after_candidates = [
-            position
-            for position in (
-                segment.find(marker, end)
-                for marker in (".", "!", "?", "\n")
-            )
-            if position != -1
-        ]
-        context_start = max(before_candidates) + 1 if before_candidates else 0
-        context_end = min(after_candidates) + 1 if after_candidates else len(segment)
-        context_start = max(context_start, start - 100)
-        context_end = min(context_end, end + 100)
-        return segment[context_start:context_end].lower()
+        left = max(0, start - 100)
+        right = min(len(segment), end + 100)
+        for marker in ".!?\n":
+            left = max(left, segment.rfind(marker, left, start) + 1)
+            following = segment.find(marker, end, right)
+            if following != -1:
+                right = following + 1
+        return segment[left:right].lower()
 
     def add(symbol: str, match_type: str, confidence: float) -> None:
-        if symbol not in known_symbols:
-            return
         existing = hits.get(symbol)
         if existing is None or confidence > existing[1]:
             hits[symbol] = (match_type, confidence)
@@ -788,21 +723,12 @@ def _collect_segment_hits(
             exchange_symbols.extend(_explicit_exchange_group_symbols(segment))
         for symbol in exchange_symbols:
             upper = symbol.upper()
-            decision = _accept_candidate(
-                CandidateEvidence(symbol=upper, channel=EVIDENCE_CHANNEL_EXCHANGE),
-                profile=_coerce_symbol_keyword_profile(
-                    symbol_keywords.get(upper) if symbol_keywords is not None else None
-                ),
-                title_summary_text_lower=title_summary_text_lower,
-                body_text_lower=body_text_lower,
-                profiles_available=symbol_keywords is not None,
-            )
-            if decision is not None:
-                add(upper, *decision)
+            if upper in known_symbols:
+                add(upper, "exchange", CONFIDENCE_EXCHANGE)
 
         for match in PAREN_SYMBOL_PATTERN.finditer(segment):
             upper = match.group(1).upper()
-            if _is_timezone_token_in_time_context(segment, match.start(1), match.end(1)):
+            if upper not in known_symbols or _is_timezone_token_in_time_context(segment, match.start(1), match.end(1)):
                 continue
             paren_channel = (
                 EVIDENCE_CHANNEL_BODY_PAREN
@@ -813,11 +739,8 @@ def _collect_segment_hits(
                 CandidateEvidence(
                     symbol=upper,
                     channel=paren_channel,
-                    local_context_text_lower=local_sentence_context(
-                        segment,
-                        match.start(),
-                        match.end(),
-                    ),
+                    local_context_text_lower=local_sentence_context(segment, match.start(), match.end())
+                    if paren_channel == EVIDENCE_CHANNEL_BODY_PAREN else "",
                 ),
                 profile=_coerce_symbol_keyword_profile(
                     symbol_keywords.get(upper) if symbol_keywords is not None else None
@@ -834,6 +757,8 @@ def _collect_segment_hits(
 
         for match in TOKEN_PATTERN.finditer(segment):
             upper = match.group(0).upper()
+            if upper not in known_symbols:
+                continue
             decision = _accept_candidate(
                 CandidateEvidence(
                     symbol=upper,

@@ -9,7 +9,7 @@ import pytest
 
 from app.financialcontent import runtime
 from app.financialcontent.catchup import BASE, is_second_page, published_next_page
-from app.financialcontent.financialcontent_adapter import parse_article, fetch_article, ArticleUnavailable, InvalidArticle
+from app.financialcontent.financialcontent_adapter import fetch_article, ArticleUnavailable, InvalidArticle
 from app.financialcontent.store import Store
 
 ROUTE = 'financialcontent-bw-index'

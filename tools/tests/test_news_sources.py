@@ -1,6 +1,4 @@
 """All source intake tests are offline. Originals and failures remain immutable."""
-import copy
-import hashlib
 import importlib.util
 import json
 from pathlib import Path

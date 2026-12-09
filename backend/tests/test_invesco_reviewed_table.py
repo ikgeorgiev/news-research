@@ -131,7 +131,6 @@ def test_readability_omitting_the_table_does_not_hide_the_validated_rows(registr
 def pipeline(registry, scratch_dir, monkeypatch):
     import httpx
     from types import SimpleNamespace
-    from sqlalchemy.orm import Session
     from app import article_ingest, article_enrichment, ticker_extraction
     from app.models import Source, Ticker
     from app.ticker_context import load_ticker_context

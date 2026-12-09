@@ -173,8 +173,6 @@ def dedupe_businesswire_url_variants(db: Session) -> DedupeStats:
 
         winner = max(articles, key=_winner_rank)
         duplicates = [row for row in articles if row.id != winner.id]
-        if not duplicates:
-            continue
 
         winner_cleaned_url = canonicalize_url(winner.canonical_url)
         if winner_cleaned_url != normalized_url:
@@ -248,17 +246,14 @@ def dedupe_articles_by_title(
             key=lambda a: to_utc(a.published_at or a.created_at),
         )
         clusters: list[list[Article]] = []
+        cluster_start = None
         for article in sorted_articles:
             pub = to_utc(article.published_at or article.created_at)
-            placed = False
-            for cluster in clusters:
-                earliest = to_utc(cluster[0].published_at or cluster[0].created_at)
-                if (pub - earliest).total_seconds() <= window_hours * 3600:
-                    cluster.append(article)
-                    placed = True
-                    break
-            if not placed:
-                clusters.append([article])
+            # Sorted timestamps cannot re-enter an earlier window.
+            if cluster_start is None or (pub - cluster_start).total_seconds() > window_hours * 3600:
+                clusters.append([])
+                cluster_start = pub
+            clusters[-1].append(article)
 
         for cluster in clusters:
             if len(cluster) <= 1:
@@ -300,8 +295,6 @@ def dedupe_articles_by_title(
 
             winner = max(cluster, key=_rank)
             duplicates = [row for row in cluster if row.id != winner.id]
-            if not duplicates:
-                continue
 
             merge_stats = _merge_duplicates_into_winner(
                 db,

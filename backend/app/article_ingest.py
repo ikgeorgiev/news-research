@@ -10,7 +10,6 @@ from typing import TypedDict
 from urllib.parse import urlparse
 
 import feedparser
-import httpx
 from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -21,15 +20,15 @@ from app.article_maintenance import _upsert_article_tickers
 from app.article_enrichment import enqueue_article_enrichment
 from app.constants import MIN_PERSIST_CONFIDENCE, TITLE_DEDUP_WINDOW_HOURS
 from app.enrichment_retry import RETRY_KEY, due_enrichment_entries, pending_retry, retry_is_due
-from app.page_access import reset_page_outcome, get_page_outcome
+from app.page_access import reset_page_outcome, get_page_outcome, retry_deadline
 from app.page_body_capture import capture_page_body, captured_page_body
 from app.feed_runtime import (
+    _extract_retry_after_seconds,
     _fetch_feed_with_retries,
     _fetch_issuer_feed,
     _get_feed_conditional_headers,
     _get_or_create_feed_poll_state,
     _mark_feed_failure_backoff,
-    _parse_retry_after_seconds,
     _reset_feed_failure_backoff,
     _update_feed_http_cache,
 )
@@ -65,20 +64,6 @@ from app.ticker_extraction import (
     _verified_ticker_hits,
 )
 from app.utils import GENERAL_SOURCE_CODE, article_content_hash, canonicalize_url, clean_summary_text, normalize_title, parse_datetime, sha256_str, to_utc
-
-
-def _extract_retry_after_seconds(exc: BaseException) -> float | None:
-    # Preserve server-provided Retry-After (RFC 7231 §7.1.3) from 429 responses so
-    # per-feed backoff respects upstream rate-limit hints. Without this, max_attempts=1
-    # would drop the header parsed inside _fetch_feed_with_retries on the final attempt.
-    response = getattr(exc, "response", None)
-    if not isinstance(exc, httpx.HTTPStatusError) or response is None:
-        return None
-    if int(getattr(response, "status_code", 0) or 0) != 429:
-        return None
-    headers = getattr(response, "headers", None)
-    header_value = headers.get("Retry-After") if headers is not None else None
-    return _parse_retry_after_seconds(header_value)
 
 
 class IngestFeedResult(TypedDict):
@@ -428,7 +413,9 @@ def _prepare_feed_entries(
         else:
             is_exact_source_url = raw_link == article_url
 
-        raw_pub_date = parse_datetime(entry.get("published") or entry.get("updated"))
+        raw_pub_date = parse_datetime(entry.get("published"))
+        if raw_pub_date is None and "updated" in entry:
+            raw_pub_date = parse_datetime(entry["updated"])
         published_at = raw_pub_date or now_utc
         raw_guid = (
             str(entry.get("id") or entry.get("guid") or "").strip() or None
@@ -509,18 +496,9 @@ def _process_single_entry(
         and prepared.is_exact_source_url
     )
 
-    if prepared.raw_guid and prepared.raw_guid in recorded_guids:
-        _preserve_alt_feed_url(
-            db,
-            source_id=source.id,
-            prepared=prepared,
-            feed_url=feed_url,
-        )
-        return result
-    if (
-        (prepared.raw_link, prepared.raw_pub_date) in recorded_pairs
-        and not allow_exact_url_refresh
-    ):
+    guid_already_seen = prepared.raw_guid in recorded_guids
+    pair_already_seen = (prepared.raw_link, prepared.raw_pub_date) in recorded_pairs
+    if guid_already_seen or (pair_already_seen and not allow_exact_url_refresh):
         _preserve_alt_feed_url(
             db,
             source_id=source.id,
@@ -538,12 +516,7 @@ def _process_single_entry(
             published_at=prepared.raw_pub_date,
         )
         existing_raw = _find_existing_raw_feed_item(
-            db,
-            source_id=source.id,
-            raw_guid=prepared.raw_guid,
-            raw_link=prepared.raw_link,
-            published_at=prepared.raw_pub_date,
-            require_attached=True,
+            db, source_id=source.id, prepared=prepared, require_attached=True,
         )
         if existing_raw is not None and not allow_exact_url_refresh:
             # Record this feed_url as an alternate so maintenance can
@@ -573,12 +546,7 @@ def _process_single_entry(
         existing_detached_raw = None
         if persistence_policy_override is not None or page_config is not None or page_fetch_deferred:
             existing_detached_raw = _find_existing_raw_feed_item(
-                db,
-                source_id=source.id,
-                raw_guid=prepared.raw_guid,
-                raw_link=prepared.raw_link,
-                published_at=prepared.raw_pub_date,
-                require_attached=False,
+                db, source_id=source.id, prepared=prepared, require_attached=False,
             )
             # Strict feeds can legitimately see an item before page fallback
             # extraction is able to validate it. Keep the detached raw row for
@@ -1131,8 +1099,7 @@ def ingest_feed(
             if getattr(response, "status_code", None) in {401, 403, 404}:
                 feed_state.backoff_until = datetime.max.replace(tzinfo=timezone.utc)
             else:
-                issuer_delay = max(60.0, server_hint_seconds or 0.0)
-                feed_state.backoff_until = max(feed_state.backoff_until, now_utc + timedelta(seconds=issuer_delay))
+                feed_state.backoff_until = max(feed_state.backoff_until, retry_deadline(server_hint_seconds or 0, now_utc))
 
     run.status = status
     run.items_seen = items_seen

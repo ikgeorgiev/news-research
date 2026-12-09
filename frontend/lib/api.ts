@@ -24,16 +24,6 @@ export type NewsIdsRequestParams = NewsFilterParams & {
   signal?: AbortSignal
 }
 
-export function buildNewsRequestParams<T extends object>(
-  filters: NewsFilterParams,
-  overrides: T
-): NewsFilterParams & T {
-  return {
-    ...filters,
-    ...overrides,
-  }
-}
-
 function buildNewsQueryString(params: NewsQueryParams & { includeGlobalSummary?: boolean }): string {
   const query = new URLSearchParams()
   if (params.tickers && params.tickers.length > 0) {

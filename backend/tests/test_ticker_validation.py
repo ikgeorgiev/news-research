@@ -1,28 +1,13 @@
-import sys
-from types import SimpleNamespace
 
 import pytest
 
-from app.article_ingest import _clamp_label
-from app.sources import PAGE_FETCH_CONFIGS
 from app.constants import MIN_PERSIST_CONFIDENCE, NO_KEYWORDS_CONFIDENCE
 from app.ticker_extraction import (
-    _extract_article_body,
     _build_symbol_keywords,
     _extract_entry_tickers,
-    _extract_source_fallback_tickers,
-    _extract_table_cell_symbols_from_html,
-    _fetch_source_page_html,
-    _is_businesswire_article_url,
-    _is_source_article_url,
     _should_persist_entry,
-    _source_page_cache,
 )
-@pytest.fixture()
-def clean_page_cache():
-    _source_page_cache.clear()
-    yield
-    _source_page_cache.clear()
+
 
 def test_build_symbol_keywords_extracts_distinctive_words():
     rows = [
@@ -189,19 +174,6 @@ def test_timezone_abbreviation_not_validated_from_url_slug_only():
         "Generic corporate update",
         "Join the webcast at 2:00pm BST tomorrow",
         "https://example.com/blackrock-science-technology-webcast",
-        "",
-        known,
-        symbol_keywords=sym_kws,
-    )
-    assert "BST" not in hits
-
-def test_timezone_abbreviation_not_validated_from_two_generic_keywords():
-    known = {"BST"}
-    sym_kws = {"BST": frozenset({"blackrock", "technology", "science"})}
-    hits = _extract_entry_tickers(
-        "BlackRock technology conference webcast details",
-        "Join the webcast at 2:00pm BST tomorrow",
-        "https://example.com/story",
         "",
         known,
         symbol_keywords=sym_kws,

@@ -75,6 +75,21 @@ def test_undated_refresh_keeps_the_existing_publication_time(db_session, stub_fe
     assert article.published_at.replace(tzinfo=timezone.utc) == published
 
 
+def test_invalid_publication_date_uses_feed_update_time(db_session, stub_feed_io):
+    source = seed_source(db_session)
+    updated = datetime(2026, 1, 3, 10, tzinfo=timezone.utc)
+    stub_feed_io([{
+        "title": "Monthly commentary", "link": "https://example.com/commentary",
+        "published": "Date pending", "updated": updated.isoformat(),
+    }])
+
+    result = call_ingest(db_session, source, "https://example.com/feed.xml")
+
+    assert result["status"] == "success"
+    assert db_session.scalars(select(Article.published_at)).one().replace(tzinfo=timezone.utc) == updated
+    assert db_session.scalars(select(RawFeedItem.raw_pub_date)).one().replace(tzinfo=timezone.utc) == updated
+
+
 def test_sparse_copies_preserve_raw_identifiers(db_session, stub_feed_io):
     source = seed_source(db_session)
     feed_url = "https://example.com/feed.xml"

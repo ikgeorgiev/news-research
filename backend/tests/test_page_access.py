@@ -9,7 +9,7 @@ import httpx,pytest
 from sqlalchemy import select,text
 from sqlalchemy.orm import sessionmaker
 
-from app.models import SourcePageControl,RawFeedItem,Article
+from app.models import SourcePageControl,RawFeedItem
 from app import sources,page_access,article_ingest
 from app.enrichment_retry import pending_retry,retry_is_due,due_enrichment_entries
 from app.page_access import PageAccessStore,PageOutcome,Permit,control_keys

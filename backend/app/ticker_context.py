@@ -250,19 +250,6 @@ def _matching_validation_keywords(
     )
 
 
-def _text_matches_validation_keywords(
-    text_lower: str, keywords: SymbolKeywordProfile | frozenset[str]
-) -> bool:
-    matched_keywords = _matching_validation_keywords(text_lower, keywords)
-    if not matched_keywords:
-        return False
-    if any(" " in keyword for keyword in matched_keywords):
-        return True
-    if any(len(keyword) <= 3 for keyword in matched_keywords):
-        return True
-    return len(set(matched_keywords)) >= 2
-
-
 def _normalize_validation_keywords(raw_value: str | None) -> frozenset[str]:
     if not raw_value:
         return frozenset()

@@ -13,7 +13,7 @@ from app.sources import (
     POLICY_GENERAL_ALLOWED,
     get_effective_source_policy,
 )
-from app.constants import EXTRACTION_VERSION, MIN_PERSIST_CONFIDENCE, NO_KEYWORDS_CONFIDENCE
+from app.constants import EXTRACTION_VERSION
 from app.ticker_context import SymbolKeywordProfile
 from app.ticker_extraction import (
     _extract_entry_tickers,

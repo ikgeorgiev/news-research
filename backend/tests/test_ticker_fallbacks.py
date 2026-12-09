@@ -4,7 +4,6 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from app.article_ingest import _clamp_label
 from app.sources import PAGE_FETCH_CONFIGS
 from app.constants import MIN_PERSIST_CONFIDENCE, NO_KEYWORDS_CONFIDENCE
 from app.ticker_extraction import (
@@ -12,18 +11,35 @@ from app.ticker_extraction import (
     _build_symbol_keywords,
     _extract_entry_tickers,
     _extract_source_fallback_tickers,
-    _extract_table_cell_symbols_from_html,
     _fetch_source_page_html,
-    _is_businesswire_article_url,
-    _is_source_article_url,
-    _should_persist_entry,
     _source_page_cache,
+    _source_page_cache_lock,
+    _source_page_fetch_requires_network,
 )
+
+
 @pytest.fixture()
 def clean_page_cache():
     _source_page_cache.clear()
     yield
     _source_page_cache.clear()
+
+
+def test_source_page_budget_checks_store_only_after_cached_failure_expires(monkeypatch, clean_page_cache):
+    url = "https://www.businesswire.com/news/home/20260227228090/en"
+    config = PAGE_FETCH_CONFIGS["businesswire"]
+    lookups = []
+
+    def inspect(fetch_url, _config, _now):
+        lookups.append((fetch_url, _source_page_cache_lock.locked()))
+        return None
+
+    monkeypatch.setattr("app.ticker_extraction.get_page_access", lambda: SimpleNamespace(inspect=inspect))
+    _source_page_cache[url] = (1000, None)
+    assert not _source_page_fetch_requires_network(url, config, now_fn=lambda: 1060)
+    assert _source_page_fetch_requires_network(url, config, now_fn=lambda: 1061)
+    assert lookups == [(url, False)]
+
 
 def test_businesswire_fallback_extracts_table_symbols(monkeypatch):
     def fake_fetch(_url, _timeout, _config):

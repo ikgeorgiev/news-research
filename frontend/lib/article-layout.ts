@@ -2,6 +2,16 @@ import type { BodyBlock, BodyCell } from "./article-body"
 
 export type TableBlock = Extract<BodyBlock, { type: "table" }>
 
+export function readingMinutes(blocks: BodyBlock[] | undefined, savedText: string): number {
+  const text = blocks?.flatMap(block => {
+    if (block.type === "list") return block.items
+    if (block.type === "table") return [block.caption, ...block.rows.flatMap(row => row.map(cell => cell.text))]
+    return [block.text]
+  }).join(" ") ?? savedText
+  const words = text.match(/\S+/g)?.length ?? 0
+  return Math.max(1, Math.ceil(words / 220))
+}
+
 /** Remove only proven layout spacers; retain every nonempty cell and its order.
  * Tables with row spans stay intact because removing rows could shift values.
  */

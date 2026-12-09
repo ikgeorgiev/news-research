@@ -6,7 +6,7 @@ from datetime import timezone
 from types import SimpleNamespace
 
 import httpx
-from feedparser import FeedParserDict
+import pytest
 from sqlalchemy import select
 
 from app.feed_runtime import (
@@ -28,18 +28,7 @@ def test_fetch_feed_with_retries_succeeds_after_transient_failures(monkeypatch):
             raise httpx.TimeoutException("temporary timeout")
         return FakeRssResponse()
 
-    monkeypatch.setattr(
-        "app.http_client.get_http_client",
-        lambda: SimpleNamespace(get=fake_get),
-    )
-    monkeypatch.setattr(
-        "app.http_client.get_feed_poll_client",
-        lambda: SimpleNamespace(get=fake_get, close=lambda: None),
-    )
-    monkeypatch.setattr(
-        "app.http_client.reset_feed_poll_client",
-        lambda _client=None: None,
-    )
+    monkeypatch.setattr("app.feed_runtime._get_feed_with_total_deadline", fake_get)
     monkeypatch.setattr("app.feed_runtime.time.sleep", lambda _seconds: None)
 
     response = _fetch_feed_with_retries(
@@ -54,44 +43,13 @@ def test_fetch_feed_with_retries_succeeds_after_transient_failures(monkeypatch):
     assert response.content == b"<rss />"
 
 
-def test_fetch_feed_with_retries_honors_retry_after_for_429(monkeypatch):
-    attempts = {"count": 0}
+@pytest.mark.parametrize(("status", "header", "delay"), [(429, "2", 2), (503, "2", 2), (503, "invalid", 0.01)])
+def test_fetch_feed_with_retries_observes_publisher_delay(monkeypatch, status, header, delay):
     slept: list[float] = []
-
-    class RateLimitedResponse:
-        status_code = 429
-        headers = httpx.Headers({"Retry-After": "2"})
-        content = b""
-        request = httpx.Request("GET", "https://example.com/feed.xml")
-
-        def raise_for_status(self) -> None:
-            raise httpx.HTTPStatusError(
-                "429",
-                request=self.request,
-                response=httpx.Response(429, headers=self.headers, request=self.request),
-            )
-
-    def fake_get(*_args, **_kwargs):
-        attempts["count"] += 1
-        if attempts["count"] == 1:
-            return RateLimitedResponse()
-        return FakeRssResponse()
-
-    monkeypatch.setattr(
-        "app.http_client.get_http_client",
-        lambda: SimpleNamespace(get=fake_get),
-    )
-    monkeypatch.setattr(
-        "app.http_client.get_feed_poll_client",
-        lambda: SimpleNamespace(get=fake_get, close=lambda: None),
-    )
-    monkeypatch.setattr(
-        "app.http_client.reset_feed_poll_client",
-        lambda _client=None: None,
-    )
-    monkeypatch.setattr(
-        "app.feed_runtime.time.sleep", lambda seconds: slept.append(float(seconds))
-    )
+    request = httpx.Request("GET", "https://example.com/feed.xml")
+    responses = iter([httpx.Response(status, request=request, headers={"Retry-After": header}), FakeRssResponse()])
+    monkeypatch.setattr("app.feed_runtime._get_feed_with_total_deadline", lambda **kwargs: next(responses))
+    monkeypatch.setattr("app.feed_runtime.time.sleep", slept.append)
 
     response = _fetch_feed_with_retries(
         feed_url="https://example.com/feed.xml",
@@ -101,39 +59,8 @@ def test_fetch_feed_with_retries_honors_retry_after_for_429(monkeypatch):
         backoff_jitter_seconds=0.0,
     )
 
-    assert attempts["count"] == 2
-    assert slept == [2.0]
+    assert slept == [delay]
     assert response.content == b"<rss />"
-
-
-def test_fetch_feed_with_retries_returns_real_httpx_304_response(monkeypatch):
-    request = httpx.Request("GET", "https://example.com/feed.xml")
-
-    def fake_get(*_args, **_kwargs):
-        return httpx.Response(304, request=request, headers=httpx.Headers({}))
-
-    monkeypatch.setattr(
-        "app.http_client.get_http_client",
-        lambda: SimpleNamespace(get=fake_get),
-    )
-    monkeypatch.setattr(
-        "app.http_client.get_feed_poll_client",
-        lambda: SimpleNamespace(get=fake_get, close=lambda: None),
-    )
-    monkeypatch.setattr(
-        "app.http_client.reset_feed_poll_client",
-        lambda _client=None: None,
-    )
-
-    response = _fetch_feed_with_retries(
-        feed_url="https://example.com/feed.xml",
-        timeout_seconds=5,
-        max_attempts=1,
-        backoff_seconds=0.01,
-        backoff_jitter_seconds=0.0,
-    )
-
-    assert response.status_code == 304
 
 
 def test_fetch_feed_with_retries_enforces_total_deadline(monkeypatch):
@@ -283,22 +210,13 @@ def test_ingest_feed_persists_conditional_headers_across_runs(db_session, monkey
             )
         return httpx.Response(304, request=request, headers=httpx.Headers({}))
 
-    monkeypatch.setattr(
-        "app.http_client.get_http_client",
-        lambda: SimpleNamespace(get=fake_get),
-    )
-    monkeypatch.setattr(
-        "app.http_client.get_feed_poll_client",
-        lambda: SimpleNamespace(get=fake_get, close=lambda: None),
-    )
-    monkeypatch.setattr(
-        "app.http_client.reset_feed_poll_client",
-        lambda _client=None: None,
-    )
-    monkeypatch.setattr(
-        "app.article_ingest.feedparser.parse",
-        lambda _content: SimpleNamespace(feed={"title": "Business Wire"}, entries=[]),
-    )
+    monkeypatch.setattr("app.http_client.get_feed_poll_client", lambda: SimpleNamespace(get=fake_get))
+
+    def parse_feed(content):
+        assert content == b"<rss />", "Only the 200 response has a feed body"
+        return SimpleNamespace(feed={"title": "Business Wire"}, entries=[])
+
+    monkeypatch.setattr("app.article_ingest.feedparser.parse", parse_feed)
 
     first = call_ingest(db, source, "https://example.com/conditional.xml")
     second = call_ingest(db, source, "https://example.com/conditional.xml")
@@ -326,18 +244,7 @@ def test_ingest_feed_skips_when_feed_is_in_failure_backoff(db_session, monkeypat
         calls["count"] += 1
         raise httpx.TimeoutException("upstream unavailable")
 
-    monkeypatch.setattr(
-        "app.http_client.get_http_client",
-        lambda: SimpleNamespace(get=failing_get),
-    )
-    monkeypatch.setattr(
-        "app.http_client.get_feed_poll_client",
-        lambda: SimpleNamespace(get=failing_get, close=lambda: None),
-    )
-    monkeypatch.setattr(
-        "app.http_client.reset_feed_poll_client",
-        lambda _client=None: None,
-    )
+    monkeypatch.setattr("app.feed_runtime._get_feed_with_total_deadline", failing_get)
 
     first = call_ingest(
         db, source, "https://example.com/backoff.xml",
@@ -382,18 +289,7 @@ def test_ingest_feed_uses_feed_poll_timeout_for_feed_fetch(db_session, monkeypat
             content=b"<rss />",
         )
 
-    monkeypatch.setattr(
-        "app.http_client.get_http_client",
-        lambda: SimpleNamespace(get=fake_get),
-    )
-    monkeypatch.setattr(
-        "app.http_client.get_feed_poll_client",
-        lambda: SimpleNamespace(get=fake_get, close=lambda: None),
-    )
-    monkeypatch.setattr(
-        "app.http_client.reset_feed_poll_client",
-        lambda _client=None: None,
-    )
+    monkeypatch.setattr("app.http_client.get_feed_poll_client", lambda: SimpleNamespace(get=fake_get))
     monkeypatch.setattr(
         "app.article_ingest.feedparser.parse",
         lambda _content: SimpleNamespace(feed={"title": "Business Wire"}, entries=[]),
@@ -411,52 +307,14 @@ def test_ingest_feed_uses_feed_poll_timeout_for_feed_fetch(db_session, monkeypat
     assert observed_timeouts == [4]
 
 
-def test_ingest_feed_uses_short_ingestion_timeout_for_page_fallback(
-    db_session, monkeypatch
-):
+def test_ingest_feed_uses_short_ingestion_timeout_for_page_fallback(db_session, monkeypatch, stub_feed_io):
     db = db_session
     source = seed_source(db)
-    request = httpx.Request("GET", "https://example.com/fallback-timeout.xml")
     observed_fallback_timeouts: list[int | float] = []
-
-    def fake_get(*_args, **_kwargs):
-        return httpx.Response(
-            200,
-            request=request,
-            headers=httpx.Headers({}),
-            content=b"<rss />",
-        )
-
-    monkeypatch.setattr(
-        "app.http_client.get_http_client",
-        lambda: SimpleNamespace(get=fake_get),
-    )
-    monkeypatch.setattr(
-        "app.http_client.get_feed_poll_client",
-        lambda: SimpleNamespace(get=fake_get, close=lambda: None),
-    )
-    monkeypatch.setattr(
-        "app.http_client.reset_feed_poll_client",
-        lambda _client=None: None,
-    )
-    monkeypatch.setattr(
-        "app.article_ingest.feedparser.parse",
-        lambda _content: SimpleNamespace(
-            feed={"title": "Business Wire"},
-            entries=[
-                FeedParserDict(
-                    {
-                        "title": "Fallback timeout article",
-                        "link": "https://www.businesswire.com/news/home/20260415000001/en",
-                    }
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        "app.article_ingest._extract_entry_tickers",
-        lambda *_args, **_kwargs: {},
-    )
+    stub_feed_io([{
+        "title": "Fallback timeout article",
+        "link": "https://www.businesswire.com/news/home/20260415000001/en",
+    }])
 
     def fake_fallback(*_args, **_kwargs):
         observed_fallback_timeouts.append(_args[5])
@@ -479,36 +337,29 @@ def test_ingest_feed_uses_short_ingestion_timeout_for_page_fallback(
     assert observed_fallback_timeouts == [4]
 
 
-def test_ingest_feed_honors_retry_after_on_429_with_single_attempt(db_session, monkeypatch):
+@pytest.mark.parametrize(("status", "attempts"), [(429, 1), (503, 1), (503, 3)])
+def test_ingest_feed_schedules_long_retry_after(db_session, monkeypatch, status, attempts):
     db = db_session
     source = seed_source(db)
     request = httpx.Request("GET", "https://example.com/rate-limited.xml")
 
-    def rate_limited_get(*_args, **_kwargs):
+    requests = []
+    def unavailable(**kwargs):
+        requests.append(kwargs["feed_url"])
         return httpx.Response(
-            429,
+            status,
             request=request,
             headers=httpx.Headers({"Retry-After": "120"}),
             content=b"",
         )
 
-    monkeypatch.setattr(
-        "app.http_client.get_http_client",
-        lambda: SimpleNamespace(get=rate_limited_get),
-    )
-    monkeypatch.setattr(
-        "app.http_client.get_feed_poll_client",
-        lambda: SimpleNamespace(get=rate_limited_get, close=lambda: None),
-    )
-    monkeypatch.setattr(
-        "app.http_client.reset_feed_poll_client",
-        lambda _client=None: None,
-    )
+    monkeypatch.setattr("app.feed_runtime._get_feed_with_total_deadline", unavailable)
 
     result = call_ingest(
         db,
         source,
         "https://example.com/rate-limited.xml",
+        fetch_max_attempts=attempts,
         failure_backoff_base_seconds=10.0,
         failure_backoff_max_seconds=600.0,
     )
@@ -520,6 +371,7 @@ def test_ingest_feed_honors_retry_after_on_429_with_single_attempt(db_session, m
     )
 
     assert result["status"] == "failed"
+    assert requests == [str(request.url)]
     assert state is not None and state.backoff_until is not None
     last_failure = state.last_failure_at
     assert last_failure is not None

@@ -533,6 +533,25 @@ describe("useNewsFeed auto refresh", () => {
     expect(result.current.items).toEqual([...newHead, missed, ...original.slice(1)])
   })
 
+  it("keeps loaded pages across a watchlist rename and reloads when its symbols change", async () => {
+    const baseline = await mockedApi.fetchNews.getMockImplementation()!({})
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: [{ ...baseline.items[0], id: 2 }], next_cursor: "older" })
+    const watchlist = { id: "funds", name: "Funds", tickers: ["GOF", "UTF"] }
+    const { result, rerender } = renderHook(({ watchlist }) => useNewsFeed({
+      activeWatchlist: watchlist, activeWatchlistId: watchlist.id, provider: "", searchQuery: "", ticker: "",
+    }), { initialProps: { watchlist } })
+    await waitFor(() => expect(result.current.nextCursor).toBe("older"))
+    await act(async () => { await result.current.loadMore() })
+
+    rerender({ watchlist: { ...watchlist, name: "Income funds", tickers: ["UTF", "GOF"] } })
+    expect(mockedApi.fetchNews).toHaveBeenCalledTimes(2)
+    expect(result.current.items.map(item => item.id)).toEqual([2, 1])
+
+    rerender({ watchlist: { ...watchlist, tickers: ["UTF"] } })
+    await waitFor(() => expect(result.current.items.map(item => item.id)).toEqual([1]))
+    expect(mockedApi.fetchNews).toHaveBeenLastCalledWith(expect.objectContaining({ tickers: ["UTF"] }))
+  })
+
   it.each(["head first", "older page first"])("keeps both pages when a live refresh overlaps Load More (%s)", async (order) => {
     const baseline = await mockedApi.fetchNews.getMockImplementation()!({})
     const article = (id: number) => ({ ...baseline.items[0], id })

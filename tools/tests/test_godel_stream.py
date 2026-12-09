@@ -4,7 +4,6 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 spec=importlib.util.spec_from_file_location('news_live_stream_test',Path(__file__).resolve().parents[1]/'news_live.py')
 N=importlib.util.module_from_spec(spec);spec.loader.exec_module(N)

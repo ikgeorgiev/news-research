@@ -1,8 +1,6 @@
 import type { NewsFilterParams, NewsIdsRequestParams } from "./api"
 import type { NewsIdsResponse } from "./types"
 
-import { buildNewsRequestParams } from "./api"
-
 export type ReadQueryParams = NewsFilterParams
 
 type FetchNewsIdsPage = (params: NewsIdsRequestParams) => Promise<NewsIdsResponse>
@@ -35,54 +33,32 @@ export async function markReadKeysByQuery({
   }
 
   let cursor: string | undefined
-  const collectedKeys: string[] = []
-  const collectedKeySet = new Set<string>()
-  const applyCollectedKeys = (): void => {
-    if (collectedKeys.length === 0) {
-      return
-    }
-
-    setReadKeys((previous) => {
-      const next = new Set(previous)
-      // The API returns newest articles first. Insert the collected keys in
-      // reverse order so trimSet keeps the newest keys at the end of the Set.
-      for (let index = collectedKeys.length - 1; index >= 0; index -= 1) {
-        const key = collectedKeys[index]
-        // Re-adding an existing key does not change Set insertion order.
-        // Delete it first so a newly marked key receives the correct priority.
-        next.delete(key)
-        next.add(key)
-      }
-      return trimSet(next, maxPersistedKeys)
-    })
-  }
-
+  const collectedKeys = new Set<string>()
+  const seenCursors = new Set<string>()
   try {
     for (;;) {
-      const data = await fetchIds(buildNewsRequestParams(params, {
-        limit: pageSize,
-        cursor,
-      }))
+      const data = await fetchIds({ ...params, limit: pageSize, cursor })
       for (const key of data.read_keys) {
-        if (collectedKeySet.has(key)) continue
-        collectedKeySet.add(key)
-        collectedKeys.push(key)
-        if (collectedKeys.length >= maxPersistedKeys) {
-          break
-        }
+        collectedKeys.add(key)
+        if (collectedKeys.size >= maxPersistedKeys) break
       }
-      if (collectedKeys.length >= maxPersistedKeys) {
-        break
-      }
-      if (!data.next_cursor || data.ids.length === 0) {
-        break
-      }
+      if (collectedKeys.size >= maxPersistedKeys || !data.next_cursor || !data.ids.length) break
       cursor = data.next_cursor
+      if (seenCursors.has(cursor)) throw new Error("Repeated pagination cursor")
+      seenCursors.add(cursor)
     }
-  } catch (error) {
-    applyCollectedKeys()
-    throw error
+  } finally {
+    if (collectedKeys.size) {
+      // Reinsert oldest first so trimming retains the newest keys, including previously read articles.
+      const oldestFirst = Array.from(collectedKeys).reverse()
+      setReadKeys(previous => {
+        const next = new Set(previous)
+        for (const key of oldestFirst) {
+          next.delete(key)
+          next.add(key)
+        }
+        return trimSet(next, maxPersistedKeys)
+      })
+    }
   }
-
-  applyCollectedKeys()
 }

@@ -1,28 +1,15 @@
-import sys
-from types import SimpleNamespace
 
 import pytest
 
 from app.article_ingest import _clamp_label
-from app.sources import PAGE_FETCH_CONFIGS
-from app.constants import MIN_PERSIST_CONFIDENCE, NO_KEYWORDS_CONFIDENCE
 from app.ticker_extraction import (
-    _extract_article_body,
-    _build_symbol_keywords,
     _extract_entry_tickers,
-    _extract_source_fallback_tickers,
-    _extract_table_cell_symbols_from_html,
-    _fetch_source_page_html,
+    _extract_table_symbol_contexts_from_html,
     _is_businesswire_article_url,
     _is_source_article_url,
     _should_persist_entry,
-    _source_page_cache,
 )
-@pytest.fixture()
-def clean_page_cache():
-    _source_page_cache.clear()
-    yield
-    _source_page_cache.clear()
+
 
 def test_extract_tickers_from_context_and_text():
     known = {"GOF", "UTF", "AAPL"}
@@ -51,12 +38,13 @@ def test_multi_symbol_context_does_not_mass_assign():
     assert "UTF" not in hits
     assert "PDI" not in hits
 
-def test_single_symbol_context_is_allowed():
+@pytest.mark.parametrize("query", ["s=GOF", "s=GOF,gof", "s=GOF&s=gof"])
+def test_single_symbol_context_is_allowed(query):
     known = {"GOF", "UTF"}
     title = "Monthly portfolio commentary"
     summary = "No explicit symbol in text."
     link = "https://example.com/story"
-    feed_url = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=GOF"
+    feed_url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?{query}"
 
     hits = _extract_entry_tickers(title, summary, link, feed_url, known)
 
@@ -85,25 +73,15 @@ def test_should_persist_entry_drops_non_bw_without_tickers():
     assert _should_persist_entry("globenewswire", {}) is False
     assert _should_persist_entry("yahoo", {}) is False
 
-def test_should_persist_entry_rejects_token_only_hits():
-    hits = {"UTF": ("token", 0.62)}
-    assert _should_persist_entry("prnewswire", hits) is False
-
-def test_should_persist_entry_keeps_validated_token_hits():
-    hits = {"CGO": ("validated_token", 0.68)}
-    assert _should_persist_entry("prnewswire", hits) is True
-
-def test_should_persist_entry_keeps_paren_hits():
-    hits = {"CGO": ("paren", 0.75)}
-    assert _should_persist_entry("prnewswire", hits) is True
-
-def test_should_persist_entry_rejects_subthreshold_paren_hits():
-    hits = {"CGO": ("paren", 0.62)}
-    assert _should_persist_entry("prnewswire", hits) is False
-
-def test_should_persist_entry_keeps_exchange_hits():
-    hits = {"CGO": ("exchange", 0.88)}
-    assert _should_persist_entry("globenewswire", hits) is True
+@pytest.mark.parametrize(("provider", "symbol", "match", "confidence", "persist"), [
+    ("prnewswire", "UTF", "token", 0.62, False),
+    ("prnewswire", "CGO", "validated_token", 0.68, True),
+    ("prnewswire", "CGO", "paren", 0.75, True),
+    ("prnewswire", "CGO", "paren", 0.62, False),
+    ("globenewswire", "CGO", "exchange", 0.88, True),
+])
+def test_persist_entry_by_match_confidence(provider, symbol, match, confidence, persist):
+    assert _should_persist_entry(provider, {symbol: (match, confidence)}) is persist
 
 def test_should_persist_entry_keeps_businesswire_finance_validated_hits():
     hits = {"CGO": ("exchange", 0.88)}
@@ -150,19 +128,21 @@ def test_extract_entry_tickers_keeps_explicit_fund_symbol():
     )
     assert hits.get("FUND") == ("exchange", 0.88)
 
-def test_extract_table_cell_symbols_from_html():
+def test_table_symbols_use_column_headers_and_their_own_row():
     known = {"DSM", "LEO", "GOF", "FUND"}
     html = """
     <table>
       <tr><th>Fund</th><th>Ticker</th></tr>
-      <tr><td>BNY Mellon Strategic Municipal Bond Fund</td><td>DSM</td></tr>
+      <tr><th scope="row">Unlisted fund</th><td></td></tr>
+      <tr><th scope="row">BNY Mellon Strategic Municipal Bond Fund</th><td>DSM</td></tr>
       <tr><td>BNY Mellon Strategic Municipals</td><td>LEO</td></tr>
     </table>
     """
 
-    hits = _extract_table_cell_symbols_from_html(html, known)
-    assert hits == {"DSM", "LEO"}
-    assert "FUND" not in hits
+    assert _extract_table_symbol_contexts_from_html(html, known) == {
+        "DSM": "fund ticker bny mellon strategic municipal bond fund dsm",
+        "LEO": "fund ticker bny mellon strategic municipals leo",
+    }
 
 def test_is_businesswire_article_url_allows_expected_hosts():
     assert _is_businesswire_article_url("https://www.businesswire.com/news/home/abc")

@@ -159,7 +159,7 @@ def test_conditional_request_and_cadence_survive_new_session(setup):
         assert new_session.scalar(select(func.count()).select_from(Article)) == 1
 
 
-@pytest.mark.parametrize('status',[401,403,404,429])
+@pytest.mark.parametrize('status',[401,403,404,429,503])
 def test_refusal_and_retry_after_survive_new_session(setup,monkeypatch,status):
     db, run, calls, body_calls, engine = setup
     def refuse(url, *_):
@@ -172,8 +172,10 @@ def test_refusal_and_retry_after_survive_new_session(setup,monkeypatch,status):
         state = next_session.scalar(select(FeedPollState).where(FeedPollState.feed_url == ISSUER))
         until = to_utc(state.backoff_until)
         assert (until-datetime.now(timezone.utc)).total_seconds() > 3590
-        if status != 429:
+        if status in {401,403,404}:
             assert until.year == 9999
+        else:
+            assert (until-datetime.now(timezone.utc)).total_seconds() <= 3600
         assert run(session=next_session)['status'] == 'skipped_backoff'
     assert len(calls) == 1 and not body_calls
 

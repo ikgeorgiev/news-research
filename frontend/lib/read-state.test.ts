@@ -35,7 +35,7 @@ describe("markReadKeysByQuery", () => {
     expect(Array.from(updater(new Set(["old-key"])))).toEqual(["old-key", "key-3", "key-2", "key-1"])
   })
 
-  it("keeps already fetched read keys if a later page fails", async () => {
+  it.each(["page 2 failed", "Repeated pagination cursor"])("keeps the fetched read keys after %s", async error => {
     const fetchIds = vi
       .fn()
       .mockResolvedValueOnce({
@@ -43,7 +43,8 @@ describe("markReadKeysByQuery", () => {
         read_keys: ["key-1", "key-2"],
         next_cursor: "cursor-2",
       })
-      .mockRejectedValueOnce(new Error("page 2 failed"))
+    if (error === "page 2 failed") fetchIds.mockRejectedValueOnce(new Error(error))
+    else fetchIds.mockResolvedValueOnce({ ids: [2], read_keys: ["key-2"], next_cursor: "cursor-2" })
     const setReadKeys = vi.fn()
 
     await expect(
@@ -56,7 +57,7 @@ describe("markReadKeysByQuery", () => {
         pageSize: 1000,
         maxPersistedKeys: 20_000,
       })
-    ).rejects.toThrow("page 2 failed")
+    ).rejects.toThrow(error)
 
     expect(fetchIds).toHaveBeenCalledTimes(2)
     expect(setReadKeys).toHaveBeenCalledTimes(1)

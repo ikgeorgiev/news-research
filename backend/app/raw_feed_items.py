@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
-from sqlalchemy import and_, func, select, tuple_
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.dml import Insert
@@ -56,92 +56,39 @@ def _acquire_raw_item_locks(
         db.execute(select(func.pg_advisory_xact_lock(key)))
 
 
-# ---------------------------------------------------------------------------
-# Lookup
-# ---------------------------------------------------------------------------
-
-
 def _find_existing_raw_feed_item(
     db: Session,
     *,
     source_id: int,
-    raw_guid: str | None,
-    raw_link: str,
-    published_at: datetime | None,
-    require_attached: bool | None,
+    prepared: PreparedFeedEntry,
+    require_attached: bool | None = None,
 ) -> RawFeedItem | None:
-    base_filters = [RawFeedItem.source_id == source_id]
+    query = select(RawFeedItem).where(RawFeedItem.source_id == source_id)
     if require_attached is True:
-        base_filters.append(RawFeedItem.article_id.is_not(None))
+        query = query.where(RawFeedItem.article_id.is_not(None))
     elif require_attached is False:
-        base_filters.append(RawFeedItem.article_id.is_(None))
+        query = query.where(RawFeedItem.article_id.is_(None))
+    else:
+        query = query.order_by(RawFeedItem.article_id.is_not(None).desc())
+    query = query.order_by(RawFeedItem.id.desc()).limit(1)
 
-    order_by = [RawFeedItem.id.desc()]
-    if require_attached is None:
-        order_by.insert(0, RawFeedItem.article_id.is_not(None).desc())
-
-    if raw_guid:
-        row = db.scalar(
-            select(RawFeedItem)
-            .where(and_(*base_filters, RawFeedItem.raw_guid == raw_guid))
-            .order_by(*order_by)
-            .limit(1)
-        )
+    if prepared.raw_guid:
+        row = db.scalar(query.where(RawFeedItem.raw_guid == prepared.raw_guid))
         if row is not None:
             return row
 
-    pair_filters = [
-        *base_filters,
-        RawFeedItem.raw_link == raw_link,
-    ]
-    if published_at is None:
-        row = db.scalar(
-            select(RawFeedItem)
-            .where(and_(*pair_filters, RawFeedItem.raw_pub_date.is_(None)))
-            .order_by(*order_by)
-            .limit(1)
-        )
-        if row is not None:
-            return row
+    by_link = query.where(RawFeedItem.raw_link == prepared.raw_link)
+    row = db.scalar(by_link.where(RawFeedItem.raw_pub_date == prepared.raw_pub_date))
+    if row is not None:
+        return row
 
-        if raw_guid is None:
-            return db.scalar(
-                select(RawFeedItem)
-                .where(
-                    and_(
-                        *pair_filters,
-                        RawFeedItem.raw_guid.is_(None),
-                    )
-                )
-                .order_by(*order_by)
-                .limit(1)
-            )
-
-    exact_dated_row = db.scalar(
-        select(RawFeedItem)
-        .where(and_(*pair_filters, RawFeedItem.raw_pub_date == published_at))
-        .order_by(*order_by)
-        .limit(1)
-    )
-    if exact_dated_row is not None:
-        return exact_dated_row
-
-    if require_attached is not True:
-        legacy_guidless_row = db.scalar(
-            select(RawFeedItem)
-            .where(
-                and_(
-                    *base_filters,
-                    RawFeedItem.raw_link == raw_link,
-                    RawFeedItem.raw_guid.is_(None),
-                    RawFeedItem.raw_pub_date.is_(None),
-                )
-            )
-            .order_by(*order_by)
-            .limit(1)
-        )
-        if legacy_guidless_row is not None:
-            return legacy_guidless_row
+    guidless = by_link.where(RawFeedItem.raw_guid.is_(None))
+    if prepared.raw_pub_date is None and prepared.raw_guid is None:
+        # Older rows sometimes stored the poll time for an undated entry.
+        return db.scalar(guidless)
+    if prepared.raw_pub_date is not None and require_attached is not True:
+        # A dated entry can supply metadata missing from an older copy.
+        return db.scalar(guidless.where(RawFeedItem.raw_pub_date.is_(None)))
 
     return None
 
@@ -167,50 +114,23 @@ def _prefetch_recorded_raw_keys(
         if item.raw_pub_date is None and item.raw_guid is None
     }
 
+    attached = (RawFeedItem.source_id == source_id, RawFeedItem.article_id.is_not(None))
     existing_guids: set[str] = set()
     if guids:
-        existing_guids = {
-            guid
-            for guid in db.scalars(
-                select(RawFeedItem.raw_guid).where(
-                    and_(
-                        RawFeedItem.source_id == source_id,
-                        RawFeedItem.article_id.is_not(None),
-                        RawFeedItem.raw_guid.in_(list(guids)),
-                    )
-                )
-            ).all()
-            if guid
-        }
+        query = select(RawFeedItem.raw_guid).where(*attached, RawFeedItem.raw_guid.in_(guids))
+        existing_guids = {guid for guid in db.scalars(query) if guid}
 
     existing_pairs: set[tuple[str, datetime | None]] = set()
     if pairs_with_pub:
-        rows = db.execute(
-            select(RawFeedItem.raw_link, RawFeedItem.raw_pub_date).where(
-                and_(
-                    RawFeedItem.source_id == source_id,
-                    RawFeedItem.article_id.is_not(None),
-                    tuple_(RawFeedItem.raw_link, RawFeedItem.raw_pub_date).in_(
-                        list(pairs_with_pub)
-                    ),
-                )
-            )
-        ).all()
-        existing_pairs = {
-            (str(link), pub_date) for link, pub_date in rows if link and pub_date
-        }
+        dated_links = select(RawFeedItem.raw_link, RawFeedItem.raw_pub_date).where(
+            *attached, tuple_(RawFeedItem.raw_link, RawFeedItem.raw_pub_date).in_(pairs_with_pub)
+        )
+        existing_pairs = {(str(link), date) for link, date in db.execute(dated_links) if link and date}
     if links_without_pub:
-        rows = db.execute(
-            select(RawFeedItem.raw_link).where(
-                and_(
-                    RawFeedItem.source_id == source_id,
-                    RawFeedItem.article_id.is_not(None),
-                    RawFeedItem.raw_guid.is_(None),
-                    RawFeedItem.raw_link.in_(list(links_without_pub)),
-                )
-            )
-        ).all()
-        existing_pairs.update((str(link), None) for (link,) in rows if link)
+        guidless_links = select(RawFeedItem.raw_link).where(
+            *attached, RawFeedItem.raw_guid.is_(None), RawFeedItem.raw_link.in_(links_without_pub)
+        )
+        existing_pairs.update((str(link), None) for link in db.scalars(guidless_links) if link)
 
     return existing_guids, existing_pairs
 
@@ -386,12 +306,7 @@ def _persist_raw_feed_item(
     if enrichment_retry is not None and article is None:
         payload["_page_enrichment"] = enrichment_retry
     row = existing_row or _find_existing_raw_feed_item(
-        db,
-        source_id=source_id,
-        raw_guid=prepared.raw_guid,
-        raw_link=prepared.raw_link,
-        published_at=prepared.raw_pub_date,
-        require_attached=None,
+        db, source_id=source_id, prepared=prepared,
     )
     if row is None:
         candidate_values = {
@@ -407,12 +322,7 @@ def _persist_raw_feed_item(
         if _upsert_raw_feed_item(db, candidate_values):
             return
         row = _find_existing_raw_feed_item(
-            db,
-            source_id=source_id,
-            raw_guid=prepared.raw_guid,
-            raw_link=prepared.raw_link,
-            published_at=prepared.raw_pub_date,
-            require_attached=None,
+            db, source_id=source_id, prepared=prepared,
         )
         if row is None:
             raise RuntimeError("raw feed item upsert failed to resolve target row")
@@ -451,12 +361,7 @@ def _preserve_alt_feed_url(
     existing_row: RawFeedItem | None = None,
 ) -> None:
     row = existing_row or _find_existing_raw_feed_item(
-        db,
-        source_id=source_id,
-        raw_guid=prepared.raw_guid,
-        raw_link=prepared.raw_link,
-        published_at=prepared.raw_pub_date,
-        require_attached=None,
+        db, source_id=source_id, prepared=prepared,
     )
     if row is None or not row.feed_url or row.feed_url == feed_url:
         return

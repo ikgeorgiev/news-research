@@ -126,6 +126,22 @@ describe("in-app article reader", () => {
     expect(screen.getByRole("option", { name: "Table 2: Distribution changes" })).toBeInTheDocument()
   })
 
+  it("includes list items and table cells in the reading time", async () => {
+    const blocks = [
+      { type: "list", ordered: false, items: ["Distribution ".repeat(110)] },
+      { type: "table", caption: "Funds", rows: [[{ text: "Income ".repeat(110), header: false, colspan: 1, rowspan: 1 }]] },
+    ]
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ...document, blocks }) }))
+    renderReader(item)
+    fireEvent.click(screen.getByRole("button", { name: "Read in app" }))
+    await screen.findByRole("table")
+    expect(screen.getByText("2 min read")).toBeInTheDocument()
+    const scroll = window.document.querySelector<HTMLElement>(".reader-scroll")!
+    Object.defineProperties(scroll, { scrollHeight: { value: 1200 }, clientHeight: { value: 400 } })
+    fireEvent.scroll(scroll, { target: { scrollTop: 400 } })
+    expect(window.document.querySelector(".reader-progress span")).toHaveStyle({ width: "50%" })
+  })
+
   it("shows the publication time with the browser's explicit time zone", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }))
     renderReader(item)

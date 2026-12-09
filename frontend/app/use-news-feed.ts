@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { buildNewsRequestParams, fetchNews, fetchTickers } from "@/lib/api"
+import { fetchNews, fetchTickers } from "@/lib/api"
 import { buildApiUrl } from "@/lib/api-base"
 import { NewsItem, NewsResponse, TickerItem, Watchlist } from "@/lib/types"
 import { useEventSource } from "@/hooks/useEventSource"
@@ -142,6 +142,8 @@ export function useNewsFeed({
     provider,
     q: searchQuery,
   }, activeWatchlist?.provider)
+  // Renaming a watchlist or reordering its symbols keeps the same feed and cursor.
+  const queryKey = JSON.stringify([activeWatchlistId, { ...filters, tickers: filters.tickers?.slice().sort() }])
 
   const triggerRefresh = useCallback(function refresh(reason: "auto" | "manual") {
     if (reason === "auto" && activeRefreshControllerRef.current !== null) {
@@ -303,15 +305,6 @@ export function useNewsFeed({
   }, [runtimeReady, triggerRefresh])
 
   useEffect(() => {
-    const queryKey = JSON.stringify({
-      watchlistId: activeWatchlistId,
-      watchlistTickers: [...(activeWatchlist?.tickers || [])].sort(),
-      watchlistProvider: activeWatchlist?.provider || "",
-      watchlistQuery: activeWatchlist?.q || "",
-      ticker,
-      provider,
-      searchQuery,
-    })
     const sameQueryAsPrevious = lastQueryKeyRef.current === queryKey
     const refreshReason = refreshReasonRef.current
     refreshReasonRef.current = "manual"
@@ -352,11 +345,12 @@ export function useNewsFeed({
     }
     if (!queueNewItems) setError(null)
 
-    fetchNews(buildNewsRequestParams(filters, {
+    fetchNews({
+      ...filters,
       includeGlobalSummary: true,
       limit: 40,
       signal: controller.signal,
-    }))
+    })
       .then((data) => {
         if (controller.signal.aborted) return
         deliveryCheck.response(checkRequest, data.items)
@@ -391,15 +385,7 @@ export function useNewsFeed({
       })
 
     return cancelRequest
-  }, [
-    activeWatchlist,
-    activeWatchlistId,
-    provider,
-    refreshTick,
-    searchQuery,
-    ticker,
-    finishRefresh,
-  ])
+  }, [queryKey, refreshTick, finishRefresh])
 
   const loadMore = async () => {
     if (!nextCursor || loading || pageControllerRef.current) return
@@ -411,11 +397,12 @@ export function useNewsFeed({
     setError(null)
 
     try {
-      const data = await fetchNews(buildNewsRequestParams(filters, {
+      const data = await fetchNews({
+        ...filters,
         limit: 40,
         cursor: nextCursor,
         signal: controller.signal,
-      }))
+      })
       if (controller.signal.aborted) return
       deliveryCheck.response(checkRequest, data.items)
       setFeed((previous) => previous.nextCursor === nextCursor ? {

@@ -1,10 +1,10 @@
 "use client"
 
-import { CSSProperties, MouseEvent, useEffect, useRef, useState } from "react"
+import { CSSProperties, MouseEvent, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { ArticleBody, parseArticleBody } from "@/lib/article-body"
 import { articleLink, itemWireLink } from "@/lib/article-link"
-import { readableParagraphs, readableTable } from "@/lib/article-layout"
+import { readableParagraphs, readableTable, readingMinutes } from "@/lib/article-layout"
 import { NewsItem } from "@/lib/types"
 
 function publicationTime(iso: string) {
@@ -14,7 +14,7 @@ function publicationTime(iso: string) {
     hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(date)
 }
 
-export function ArticleBodyContent({ document }: { document: ArticleBody }) {
+function ArticleBodyContent({ document }: { document: ArticleBody }) {
   let tableNumber = 0
   return <>{document.blocks.map((block, index) => {
     if (block.type === "paragraph") return <p key={index}>{block.text}</p>
@@ -51,17 +51,16 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
+  const progressBar = useRef<HTMLSpanElement>(null)
   const [document, setDocument] = useState<ArticleBody | null>(null)
   const [loading, setLoading] = useState(true)
   const [fontSize, setFontSize] = useState(18)
   const [theme, setTheme] = useState("paper")
-  const [progress, setProgress] = useState(0)
   const link = articleLink(item, document)
   const publisher = link?.original ? link.publisher : item.provider || item.source
   const plainText = item.summary?.trim() ?? ""
   const shortExcerpt = !document && plainText.length <= 900
-  const words = document ? document.blocks.map(block => block.type === "paragraph" || block.type === "heading" ? block.text : "").join(" ") : plainText
-  const minutes = Math.max(1, Math.ceil(words.split(/\s+/).length / 220))
+  const minutes = useMemo(() => readingMinutes(document?.blocks, plainText), [document, plainText])
   const tables = document?.blocks.filter(block => block.type === "table") ?? []
 
   useEffect(() => {
@@ -86,7 +85,9 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
 
   useEffect(() => {
     const abort = new AbortController()
-    setDocument(null); setLoading(true); setProgress(0)
+    setDocument(null)
+    setLoading(true)
+    if (progressBar.current) progressBar.current.style.width = "0%"
     scroll.current?.scrollTo?.(0, 0)
     const timeout = setTimeout(() => { abort.abort(); setDocument(null); setLoading(false) }, 5000)
     fetch("/article-body/" + item.id, { signal: abort.signal })
@@ -128,10 +129,12 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
             <button ref={closeButton} className="reader-close" onClick={onClose} aria-label="Close article">×</button>
           </div>
         </div>
-        <div className="reader-progress" aria-hidden="true"><span style={{ width: progress + "%" }} /></div>
+        <div className="reader-progress" aria-hidden="true"><span ref={progressBar} style={{ width: "0%" }} /></div>
         <div ref={scroll} className="reader-scroll" onScroll={event => {
-          const el = event.currentTarget
-          setProgress(el.scrollHeight > el.clientHeight ? el.scrollTop / (el.scrollHeight - el.clientHeight) * 100 : 100)
+          const { scrollHeight, clientHeight, scrollTop } = event.currentTarget
+          const distance = scrollHeight - clientHeight
+          const percent = distance > 0 ? Math.min(100, Math.max(0, scrollTop / distance * 100)) : 100
+          if (progressBar.current) progressBar.current.style.width = percent + "%"
         }}>
           <article className="reader-document">
             <header className="reader-header">

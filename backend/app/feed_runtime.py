@@ -64,8 +64,7 @@ def _fetch_feed_with_retries(
     backoff_seconds: float,
     backoff_jitter_seconds: float,
     extra_headers: dict[str, str] | None = None,
-    ) -> httpx.Response:
-    last_error: httpx.HTTPStatusError | httpx.RequestError | None = None
+) -> httpx.Response:
     headers = dict(REQUEST_HEADERS)
     if extra_headers:
         headers.update({str(k): str(v) for k, v in extra_headers.items() if v})
@@ -76,60 +75,33 @@ def _fetch_feed_with_retries(
                 timeout_seconds=timeout_seconds,
                 headers=headers,
             )
-            status_code = int(getattr(response, "status_code", 200) or 200)
-            if status_code == 304:
-                # httpx treats 304 as a redirect-class status and raises on
-                # raise_for_status(). For conditional GET polling this is a
-                # successful "no new content" response and must be returned to
-                # the caller unchanged.
-                return response
-            if status_code == 429:
-                retry_after = _parse_retry_after_seconds(
-                    getattr(getattr(response, "headers", None), "get", lambda _k: None)(
-                        "Retry-After"
-                    )
-                )
-                if attempt >= max_attempts:
-                    response.raise_for_status()
-                sleep_seconds = (
-                    retry_after
-                    if retry_after is not None
-                    else (backoff_seconds * (2 ** (attempt - 1)))
-                    + random.uniform(0.0, max(0.0, backoff_jitter_seconds))
-                )
-                logger.warning(
-                    "Feed request attempt %s/%s got 429 for %s; retry_after=%s sleep=%.3fs",
-                    attempt,
-                    max_attempts,
-                    feed_url,
-                    retry_after,
-                    sleep_seconds,
-                )
-                if sleep_seconds > 0:
-                    time.sleep(sleep_seconds)
-                continue
-            response.raise_for_status()
+            # A conditional GET that returns 304 is a successful feed poll.
+            if getattr(response, "status_code", 200) != 304:
+                response.raise_for_status()
             return response
         except (httpx.RequestError, httpx.HTTPStatusError) as exc:
-            last_error = exc
             if attempt >= max_attempts:
                 raise
 
-            sleep_seconds = (backoff_seconds * (2 ** (attempt - 1))) + random.uniform(
-                0.0, max(0.0, backoff_jitter_seconds)
-            )
+            sleep_seconds = _extract_retry_after_seconds(exc)
+            if sleep_seconds is None:
+                sleep_seconds = backoff_seconds * (2 ** (attempt - 1)) + random.uniform(
+                    0.0, max(0.0, backoff_jitter_seconds)
+                )
+            elif sleep_seconds > (timeout_seconds or 0):
+                # The poll scheduler records longer publisher delays so this worker can move on.
+                raise
             logger.warning(
-                "Feed request attempt %s/%s failed for %s: %s",
+                "Feed request attempt %s/%s failed for %s; retrying in %.3fs: %s",
                 attempt,
                 max_attempts,
                 feed_url,
+                sleep_seconds,
                 exc,
             )
             if sleep_seconds > 0:
                 time.sleep(sleep_seconds)
 
-    if last_error is not None:
-        raise last_error
     raise RuntimeError("feed fetch retry loop exited unexpectedly")
 
 
@@ -203,28 +175,24 @@ def _get_feed_with_total_deadline(
     raise RuntimeError("feed fetch worker exited without a response")
 
 
-def _parse_retry_after_seconds(header_value: str | None) -> float | None:
-    if header_value is None:
+def _extract_retry_after_seconds(exc: BaseException) -> float | None:
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code not in {429, 503}:
         return None
-    value = str(header_value).strip()
+    value = exc.response.headers.get("Retry-After")
     if not value:
         return None
     try:
-        return max(0.0, float(value))
+        seconds = float(value)
+        return max(0.0, seconds) if math.isfinite(seconds) else None
     except ValueError:
         pass
     try:
         retry_at = parsedate_to_datetime(value)
-    except (ValueError, TypeError):
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+    except (ValueError, TypeError, OverflowError):
         return None
-    if retry_at.tzinfo is None:
-        retry_at = retry_at.replace(tzinfo=timezone.utc)
-    return max(
-        0.0,
-        (
-            retry_at.astimezone(timezone.utc) - datetime.now(timezone.utc)
-        ).total_seconds(),
-    )
 
 
 def _get_or_create_feed_poll_state(db: Session, feed_url: str) -> FeedPollState:
@@ -309,7 +277,7 @@ def _mark_feed_failure_backoff(
         max_seconds=max_seconds,
     )
     if server_hint_seconds is not None and server_hint_seconds > 0:
-        # Honor server-provided Retry-After (429) as a floor, capped by max_seconds.
+        # Honor the publisher's requested delay up to the configured cap.
         delay_seconds = min(max(delay_seconds, server_hint_seconds), max_seconds)
     feed_state.failure_count = next_failure_count
     feed_state.last_failure_at = now_utc
