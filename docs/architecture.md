@@ -1,0 +1,62 @@
+# Architecture & Operations Notes
+
+Detailed implementation notes for the CEF News Feed ingestion pipeline, reader archives, real-time delivery, optional discovery workers, and observability.
+
+## Ingestion & Scheduling
+
+- **Independent source schedules (PostgreSQL):** By default (`INGESTION_INDEPENDENT_SOURCES=true`), `SourceCoordinator` holds the ingestion advisory lock for the coordinator lifetime and schedules each enabled wire source independently within `INGESTION_MAX_WORKERS`, preserving `INGEST_COOLDOWN_SECONDS` and per-feed/source controls. Feeds within a single wire source run serially. When `INGESTION_PARALLEL_YAHOO=true`, Yahoo chunks schedule independently within the same worker budget, with due wire jobs prioritized over queued Yahoo chunks.
+- **SQLite / batch mode:** Setting `INGESTION_INDEPENDENT_SOURCES=false` (or running against SQLite) uses serial batch cycles.
+- **Plan refresh & maintenance:** Source plans refresh every `SOURCE_PLAN_REFRESH_SECONDS` (default `30`). Maintenance tasks (post-ingestion remaps, stale revalidation, raw-feed pruning, and poll compaction) run on a single worker every `INGESTION_MAINTENANCE_SECONDS` (default `60`).
+- **HTTP transport & caching:** The backend uses a shared `httpx.Client` (HTTP/2 + connection pooling) with conditional GET (`ETag` / `Last-Modified`). HTTP cache validators advance only after response processing finishes so a mid-feed database failure retains earlier commits while allowing unprocessed entries to be retried.
+- **Lock ordering:** Entry transactions release article/raw deduplication locks before moving to the next entry to avoid deadlocks when overlapping feeds list articles in opposite orders.
+
+## Ticker Extraction, Enrichment & Retries
+
+- **Tiered extraction:** Matching combines context, exchange-qualified labels (including parenthesized exchange groups), parentheticals, inline fund tables, validated tokens, and confidence scoring against per-symbol validation keywords (auto-generated from sponsor brand + fund name, overridable in `data/cef_tickers.csv`).
+- **Feed-first prioritization:** For sources with page fallback (Business Wire, PR Newswire, GlobeNewswire), entries with sufficient feed-level ticker evidence commit first before slower page lookups run.
+- **Body extraction cache:** Successful `trafilatura` extractions are cached by HTML digest (up to 128 entries / 16 MiB); changed HTML reparses and failed extractions remain retryable. Ticker validation still runs against current keywords on every call.
+- **Page-lookup budgets & pending retries:** Capped page lookups (e.g., Business Wire strict finance feed: 3 uncached lookups per poll; GlobeNewswire configurable via `GLOBENEWSWIRE_SOURCE_PAGE_MAX_FETCHES_PER_FEED`) retain retry state on the saved raw item when pages are unavailable or deferred. Up to three due retries per feed are reconsidered even on HTTP 304 or after items leave the feed, backing off from 1 minute to 1 hour. With at least two lookup slots, due retries leave one slot for unresolved current-feed items.
+- **Post-commit full-page coverage queue:** Accepted wire articles that committed from feed metadata alone enqueue one full-page coverage job in `article_enrichment` (migration `20261027_0003`). `ArticleEnrichmentWorker` checks up to 3 due jobs every 5 seconds without holding DB locks across HTTP requests, adds any newly discovered ticker mappings without removing existing ones, and emits a zero-count `new_articles` SSE refresh when mappings are added. Disable with `POSTCOMMIT_ENRICHMENT_ENABLED=false`.
+
+## Reader Archives
+
+- **Immutable local archives:** After an article transaction and notification commit, validated publisher HTML bodies are normalized into inert JSON blocks (paragraphs, headings, lists, tables) and written atomically to `data/article-bodies/<article_id>.json` (`ARTICLE_BODY_ARCHIVE_DIR`, max 1 MiB).
+- **Backend-served API:** The frontend never mounts or reads `data/article-bodies/` directly. The in-app reader fetches `GET /api/v1/news/{id}/body`, which validates the local archive's schema, article ID, wire key, and bounds without issuing any outbound publisher HTTP requests.
+
+## Real-Time Delivery & Push Notifications
+
+- **SSE (`GET /api/v1/events/news`):** Each committed article fires `pg_notify('new_articles', '1')`. `SSEBroadcaster` runs a dedicated `LISTEN` thread and fans out events to connected clients via per-client `asyncio.Queue` instances. When Postgres `LISTEN/NOTIFY` is unavailable, the frontend falls back from 120s adaptive polling to 30s polling.
+- **Frontend refresh coalescing:** Closely spaced SSE events coalesce into a single trailing refresh, queueing at most one follow-up while an in-flight request finishes (15s timeout). Manual refreshes and filter changes abort and replace the active request immediately.
+- **Web Push:** Configured via `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_CONTACT_EMAIL`. For SSRF protection, subscription endpoints are allowlisted to standard Google, Mozilla, Apple, and Windows browser push-service domains.
+
+## Retention & Compaction
+
+- **Raw feed items:** Pruned in bounded batches (`RAW_FEED_RETENTION_DAYS`, `RAW_FEED_PRUNE_BATCH_SIZE`, `RAW_FEED_PRUNE_MAX_BATCHES`, `RAW_FEED_PRUNE_INTERVAL_SECONDS`).
+- **Routine poll compaction:** `INGESTION_RUN_DETAIL_DAYS` (default `2`) keeps individual `ingestion_runs` rows for today plus the preceding full UTC days, always retaining at least the 300 most recent runs. Older routine zero-insert polls and ordinary backoff skips are rolled up into `ingestion_poll_daily` per UTC day and source (up to 5,000 rows per maintenance pass). Failures, diagnostic notes, runs with inserts, issuer baselines, and unfinished runs keep their full rows. Query historical totals via `GET /api/v1/admin/ingest/daily?days=30`.
+
+## Optional Discovery Workers
+
+### FinancialContent (`SOURCE_ENABLE_FINANCIALCONTENT`)
+
+- Opt-in production republisher worker (`backend/app/financialcontent/`) backed by `data/financialcontent.sqlite` (`FINANCIALCONTENT_STATE_PATH`) during weekday 10:00–24:00 Kyiv hours.
+- Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines, validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `ARTICLE_BODY_ARCHIVE_DIR`.
+
+### Free Discovery (`SOURCE_ENABLE_FREE_DISCOVERY`)
+
+- Opt-in, review-only backup worker (`backend/app/free_news.py`) backed by `data/free-discovery.sqlite` (`FREE_DISCOVERY_STATE_PATH`). Candidates never create production articles or alerts.
+- Polls the Press Release Feed closed-end keyword query (rolling 3-day UTC window, max 100 items) and XAI distribution RSS during weekday 10:00–24:00 Kyiv hours, enforcing a 300s minimum per-host interval, advertised cache lifetimes, `Retry-After`, 15s/1 MiB bounds, and durable refusal holds.
+- Optional user-supplied GlobeNewswire Reader Account RSS feeds can be listed in a JSON file pointed to by `GNW_CUSTOM_FEEDS_PATH` (`{"version": 1, "feeds": [{"url": "...", "provenance": "user_supplied_reader_feed"}]}`).
+- Inspect saved candidates or validate a custom feeds config without network access:
+
+```powershell
+backend\.venv\Scripts\python.exe backend\scripts\free_discovery_report.py report --store data\free-discovery.sqlite --limit 100
+backend\.venv\Scripts\python.exe backend\scripts\free_discovery_report.py check-config path\to\feeds.json
+```
+
+## Observability & Monitoring
+
+- **Structured latency logs:**
+  - `article_latency`: emitted per newly committed article (`feed_request_ms`, `wait_before_processing_ms`, `processing_ms`, `page_lookup_ms`, `commit_ms`, `receipt_to_commit_ms`, `notification_call_ms`, `discovery_kind`). Note that `page_lookup_ms` is included inside `processing_ms`.
+  - `article_enrichment_latency`: emitted by the post-commit enrichment worker (`queue_age`, `page_lookup`, `validation`, `commit`, `notification_call`).
+  - `source_page_latency`: emitted for each actual uncached enrichment HTTP request (excluding cache hits).
+- **Prometheus & Grafana:** `/metrics` exposes ingestion cycle durations (`p50`/`p95`), outcomes, API latency (`http_request_duration_seconds`), article commit/stage histograms, and source-page HTTP status counts. Alert rules live in `monitoring/prometheus/alerts.yml` (stalled ingestion, repeated failures, zero recent inserts, high API 5xx rate), and Grafana auto-loads `CEF / CEF Ingestion Overview`.

@@ -9,7 +9,6 @@ import { ArticleSummary } from "./article-summary"
 import { ArticleReader } from "./article-reader"
 import { articleLink } from "@/lib/article-link"
 import { formatDetailedDate } from "./page-helpers"
-import { useDeliveryViewport } from "@/hooks/use-delivery-viewport"
 
 type NewsFeedSectionProps = {
   expandedIds: Set<number>
@@ -51,7 +50,6 @@ export function NewsFeedSection({
     markAsRead(item)
     setReadingItem(item)
   }
-  useDeliveryViewport(feedContainerRef, items)
   return (
     <section className="feed-container" ref={feedContainerRef}>
       {pendingNewItems.length > 0 && (

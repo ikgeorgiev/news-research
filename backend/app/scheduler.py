@@ -103,12 +103,13 @@ class IngestionScheduler:
                 # instances use the same existing advisory-lock key.
                 epoch_stop = threading.Event()
                 self._coordinator = SourceCoordinator(self.settings, self.session_factory, epoch_stop)
-                def coordinate(lock_conn):
+                def coordinate(lock_conn, *, stop_event=epoch_stop):
                     backend_pid = lock_conn.exec_driver_sql("SELECT pg_backend_pid()").scalar()
                     lock_conn.commit()
+
                     def heartbeat():
                         if self._shutdown.is_set():
-                            epoch_stop.set()
+                            stop_event.set()
                             return
                         if lock_conn.invalidated:
                             raise RuntimeError("Ingestion leader connection lost")
@@ -116,6 +117,7 @@ class IngestionScheduler:
                         lock_conn.commit()
                         if current_pid != backend_pid:
                             raise RuntimeError("Ingestion leader connection changed")
+
                     self._coordinator.run(heartbeat)
                 self._run_with_global_lock(coordinate)
             except Exception:

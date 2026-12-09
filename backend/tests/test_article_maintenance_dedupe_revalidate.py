@@ -504,7 +504,7 @@ def test_revalidation_uses_globenewswire_specific_page_timeout(db_session, monke
         return {}
 
     monkeypatch.setattr(
-        "app.article_maintenance._common._extract_source_fallback_tickers",
+        "app.article_maintenance._common.extract_source_fallback_tickers",
         fake_fallback,
     )
 

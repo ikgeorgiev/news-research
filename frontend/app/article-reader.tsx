@@ -2,6 +2,7 @@
 
 import { CSSProperties, MouseEvent, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { buildApiUrl } from "@/lib/api-base"
 import { ArticleBody, parseArticleBody } from "@/lib/article-body"
 import { articleLink, itemWireLink } from "@/lib/article-link"
 import { readableParagraphs, readableTable, readingMinutes } from "@/lib/article-layout"
@@ -90,7 +91,7 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
     if (progressBar.current) progressBar.current.style.width = "0%"
     scroll.current?.scrollTo?.(0, 0)
     const timeout = setTimeout(() => { abort.abort(); setDocument(null); setLoading(false) }, 5000)
-    fetch("/article-body/" + item.id, { signal: abort.signal })
+    fetch(buildApiUrl(`/api/v1/news/${item.id}/body`), { signal: abort.signal })
       .then(async response => response.ok ? parseArticleBody(await response.json(), item.id, item.title, itemWireLink(item)?.wireKey) : null)
       .then(body => { if (!abort.signal.aborted) setDocument(body) })
       .catch(() => { if (!abort.signal.aborted) setDocument(null) })

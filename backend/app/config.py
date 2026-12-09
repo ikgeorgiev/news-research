@@ -1,5 +1,4 @@
 from functools import lru_cache
-from datetime import datetime
 from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 
@@ -47,17 +46,6 @@ class Settings(BaseSettings):
     source_plan_refresh_seconds: float = Field(default=30.0, ge=1.0)
     ingestion_maintenance_seconds: float = Field(default=60.0, ge=1.0)
     postcommit_enrichment_enabled: bool = True
-    research_timing_log_path: str | None = None
-    research_timing_log_until: datetime | None = None
-    research_feed_receipts_enabled: bool = False
-    research_feed_receipt_dates: str = ""
-    research_feed_receipt_start_hour_utc: int = Field(default=8, ge=0, le=23)
-    research_feed_receipt_end_hour_utc: int = Field(default=22, ge=1, le=24)
-    news_validation_timing_enabled: bool = False
-    news_validation_timing_log_path: str | None = None
-    news_validation_timing_dates: str = ""
-    news_validation_timing_start_hour_utc: int = Field(default=8, ge=0, le=23)
-    news_validation_timing_end_hour_utc: int = Field(default=22, ge=1, le=24)
     admin_api_key: str | None = None
     ingestion_advisory_lock_key: int = 1_715_171_517
     migration_advisory_lock_key: int = 1_715_171_519
@@ -112,9 +100,6 @@ class Settings(BaseSettings):
     source_enable_free_discovery: bool = False
     free_discovery_state_path: str = str(Path(__file__).resolve().parents[2] / "data" / "free-discovery.sqlite")
     gnw_custom_feeds_path: str | None = None
-    # Explicitly bounded review collection; None keeps this route disabled.
-    # Missing original GNW identities never become production articles.
-    financialcontent_gnw_review_until: AwareDatetime | None = None
     financialcontent_state_path: str = str(Path(__file__).resolve().parents[2] / "data" / "financialcontent.sqlite")
     article_body_archive_dir: str = str(Path(__file__).resolve().parents[2] / "data" / "article-bodies")
 

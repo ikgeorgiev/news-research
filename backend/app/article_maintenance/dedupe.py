@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.constants import TITLE_DEDUP_WINDOW_HOURS
 from app.models import Article, ArticleTicker, RawFeedItem, Source
 from app.release_matching import article_wire_identities
-from app.ticker_extraction import _canonical_businesswire_article_url, _is_businesswire_article_url
+from app.ticker_extraction import canonical_businesswire_article_url, is_businesswire_article_url
 from app.utils import GENERAL_SOURCE_CODE, article_content_hash, canonicalize_url, normalize_title, sha256_str, to_utc
 
 
@@ -130,10 +130,10 @@ def dedupe_businesswire_url_variants(db: Session) -> DedupeStats:
         cursor_id = batch[-1].id
         for article in batch:
             canonical_candidate = canonicalize_url(article.canonical_url)
-            if not _is_businesswire_article_url(canonical_candidate):
+            if not is_businesswire_article_url(canonical_candidate):
                 continue
             scanned_articles += 1
-            normalized = _canonical_businesswire_article_url(canonical_candidate)
+            normalized = canonical_businesswire_article_url(canonical_candidate)
             grouped.setdefault(normalized, []).append(article)
 
     duplicate_groups = 0
@@ -162,10 +162,15 @@ def dedupe_businesswire_url_variants(db: Session) -> DedupeStats:
             select(RawFeedItem).where(RawFeedItem.article_id.in_(article_ids))
         ).all()
 
-        def _winner_rank(row: Article) -> tuple[int, int, int, float, int]:
+        def _winner_rank(
+            row: Article,
+            *,
+            target_url: str = normalized_url,
+            tickers_by_article: dict[int, list[ArticleTicker]] = ticker_rows_by_article,
+        ) -> tuple[int, int, int, float, int]:
             cleaned_url = canonicalize_url(row.canonical_url)
-            has_normalized_url = int(cleaned_url == normalized_url)
-            ticker_count = len(ticker_rows_by_article.get(row.id, []))
+            has_normalized_url = int(cleaned_url == target_url)
+            ticker_count = len(tickers_by_article.get(row.id, []))
             summary_len = len(row.summary or "")
             published = row.published_at or row.created_at
             published_rank = to_utc(published).timestamp()
@@ -287,8 +292,12 @@ def dedupe_articles_by_title(
                     ticker_row
                 )
 
-            def _rank(row: Article) -> tuple[int, int, float, int]:
-                ticker_count = len(ticker_rows_by_article.get(row.id, []))
+            def _rank(
+                row: Article,
+                *,
+                tickers_by_article: dict[int, list[ArticleTicker]] = ticker_rows_by_article,
+            ) -> tuple[int, int, float, int]:
+                ticker_count = len(tickers_by_article.get(row.id, []))
                 summary_len = len(row.summary or "")
                 published = row.published_at or row.created_at
                 return ticker_count, summary_len, to_utc(published).timestamp(), row.id

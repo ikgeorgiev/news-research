@@ -34,7 +34,7 @@ def test_source_page_budget_checks_store_only_after_cached_failure_expires(monke
         lookups.append((fetch_url, _source_page_cache_lock.locked()))
         return None
 
-    monkeypatch.setattr("app.ticker_extraction.get_page_access", lambda: SimpleNamespace(inspect=inspect))
+    monkeypatch.setattr("app.source_page_cache.get_page_access", lambda: SimpleNamespace(inspect=inspect))
     _source_page_cache[url] = (1000, None)
     assert not _source_page_fetch_requires_network(url, config, now_fn=lambda: 1060)
     assert _source_page_fetch_requires_network(url, config, now_fn=lambda: 1061)
@@ -109,7 +109,7 @@ def test_businesswire_page_fetch_obeys_durable_backoff_after_failed_cache_ttl(mo
         "app.http_client.get_http_client",
         lambda: SimpleNamespace(get=fake_get),
     )
-    monkeypatch.setattr("app.ticker_extraction.time.time", fake_time)
+    monkeypatch.setattr("app.source_page_cache.time.time", fake_time)
     monkeypatch.setattr("app.ticker_extraction.SOURCE_PAGE_FAILURE_CACHE_TTL_SECONDS", 0)
 
     bw_config = PAGE_FETCH_CONFIGS["businesswire"]

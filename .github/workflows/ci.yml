@@ -28,12 +28,11 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Run backend tests
-        run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=20
+      - name: Lint backend code
+        run: ruff check app scripts
 
-      - name: Run reporting and receiver tests
-        working-directory: .
-        run: python -m pytest -q tools/tests
+      - name: Run backend tests
+        run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=78
 
   backend-postgres:
     name: Backend Tests (Postgres)
@@ -107,10 +106,6 @@ jobs:
 
       - name: Run frontend tests
         run: npm run test
-
-      - name: Run browser bridge unit tests
-        working-directory: .
-        run: node --test tools/tests/test_*.cjs
 
       - name: Run frontend build
         run: npm run build

@@ -1,6 +1,5 @@
 import asyncio
 from contextlib import nullcontext
-import logging
 from unittest.mock import MagicMock
 
 from fastapi import FastAPI
@@ -23,16 +22,6 @@ def test_lifespan_unwinds_owned_resources(monkeypatch, failure):
     if failure == "bootstrap":
         sync.side_effect = RuntimeError(failure)
     monkeypatch.setattr(main, "sync_runtime_state", sync)
-
-    handler = logging.NullHandler()
-    close_handler = MagicMock(wraps=handler.close)
-    monkeypatch.setattr(handler, "close", close_handler)
-
-    def attach_handler(_):
-        logging.getLogger().addHandler(handler)
-        return handler
-
-    monkeypatch.setattr(main, "configure_research_timing", attach_handler)
 
     stopped = []
     store = MagicMock()
@@ -66,8 +55,6 @@ def test_lifespan_unwinds_owned_resources(monkeypatch, failure):
         outcome = pytest.raises(RuntimeError, match=failure) if failure else nullcontext()
         with outcome:
             asyncio.run(run())
-        assert handler not in logging.getLogger().handlers
-        close_handler.assert_called_once_with()
         if failure != "bootstrap":
             assert main.get_scheduler() is None
             assert get_page_access() is None
@@ -78,6 +65,4 @@ def test_lifespan_unwinds_owned_resources(monkeypatch, failure):
             assert stopped.index("ArticleEnrichmentWorker") < stopped.index("PushAlertDispatcher")
             assert not hasattr(app.state, "sse_broadcaster")
     finally:
-        # Keep other tests isolated if an assertion catches a leaked handler.
-        logging.getLogger().removeHandler(handler)
         main.set_scheduler(None)

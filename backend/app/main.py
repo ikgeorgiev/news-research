@@ -13,7 +13,6 @@ from app.config import get_settings
 from app.article_enrichment import ArticleEnrichmentWorker
 from app.financialcontent.runtime import FinancialContentWorker
 from app.free_news import FreeDiscoveryWorker
-from app.research_timing import configure_research_timing, research_timing_status
 from app.database import db_health_check, get_session_factory
 from app.ingestion import sync_runtime_state
 from app.monitoring import observe_http_request, render_metrics
@@ -62,11 +61,6 @@ async def lifespan(app: FastAPI):
 
     assert_schema_at_head(settings.database_url)
     with ExitStack() as cleanup:
-        research_handler = configure_research_timing(settings)
-        if research_handler is not None:
-            cleanup.callback(research_handler.close)
-            cleanup.callback(logging.getLogger().removeHandler, research_handler)
-
         session_factory = get_session_factory()
         with session_factory() as db:
             runtime_sync = sync_runtime_state(db, settings, ticker_loader=load_tickers_from_csv)
@@ -172,7 +166,6 @@ def health():
     payload = {
         "status": "ok" if ok else "degraded",
         "time": datetime.now(timezone.utc).isoformat(),
-        "timing": research_timing_status(),
     }
     fc = getattr(app.state, "financialcontent_worker", None)
     if fc is not None:

@@ -16,10 +16,10 @@ from app.sources import (
 from app.constants import EXTRACTION_VERSION
 from app.ticker_context import SymbolKeywordProfile
 from app.ticker_extraction import (
-    _extract_entry_tickers,
-    _extract_source_fallback_tickers,
-    _merge_ticker_hits,
-    _verified_ticker_hits,
+    extract_entry_tickers,
+    extract_source_fallback_tickers,
+    merge_ticker_hits,
+    verified_ticker_hits,
 )
 
 
@@ -231,7 +231,7 @@ def _reextract_purge_article_tickers(
     any_fetch_attempted = False
     any_fetch_succeeded = False
     for source_code, raw_link, feed_url in raw_contexts:
-        entry_hits = _extract_entry_tickers(
+        entry_hits = extract_entry_tickers(
             article.title,
             article.summary or "",
             raw_link or article.canonical_url,
@@ -239,7 +239,7 @@ def _reextract_purge_article_tickers(
             known_symbols,
             symbol_keywords=symbol_keywords,
         )
-        _merge_ticker_hits(hits, _verified_ticker_hits(source_code, entry_hits))
+        merge_ticker_hits(hits, verified_ticker_hits(source_code, entry_hits))
         if required_symbols and required_symbols.issubset(hits.keys()):
             if page_fetch_status is not None and any_fetch_attempted:
                 page_fetch_status.append("ok" if any_fetch_succeeded else "failed")
@@ -256,7 +256,7 @@ def _reextract_purge_article_tickers(
             )
             else timeout_seconds
         )
-        fallback_hits = _extract_source_fallback_tickers(
+        fallback_hits = extract_source_fallback_tickers(
             article.title,
             article.summary or "",
             raw_link or article.canonical_url,
@@ -268,7 +268,7 @@ def _reextract_purge_article_tickers(
         )
         if fallback_hits is not None:
             any_fetch_succeeded = True
-            _merge_ticker_hits(hits, _verified_ticker_hits(source_code, fallback_hits))
+            merge_ticker_hits(hits, verified_ticker_hits(source_code, fallback_hits))
         if required_symbols and required_symbols.issubset(hits.keys()):
             if page_fetch_status is not None:
                 page_fetch_status.append("ok" if any_fetch_succeeded else "failed")

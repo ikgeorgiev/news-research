@@ -4,6 +4,8 @@ from app.article_maintenance.dedupe import DedupeStats, dedupe_articles_by_title
 from app.article_maintenance.revalidate import RevalidationStats, revalidate_stale_article_tickers
 from app.article_maintenance.purge import PurgeFalsePositiveStats, purge_token_only_articles
 
+upsert_article_tickers = _upsert_article_tickers
+
 __all__ = [
     "_upsert_article_tickers",
     "DedupeStats",
@@ -15,4 +17,5 @@ __all__ = [
     "purge_token_only_articles",
     "remap_source_articles",
     "revalidate_stale_article_tickers",
+    "upsert_article_tickers",
 ]

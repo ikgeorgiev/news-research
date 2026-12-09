@@ -438,3 +438,10 @@ def run_ingestion_cycle(db: Session, settings: Settings) -> IngestionCycleResult
     }
 
 
+run_feed_ingestion = _run_feed_ingestion
+run_post_ingestion_remaps = _run_post_ingestion_remaps
+run_push_alerts = _run_push_alerts
+maintain_feed_history = _maintain_feed_history
+run_stale_revalidation = _run_stale_revalidation
+
+

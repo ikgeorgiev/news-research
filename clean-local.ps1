@@ -64,8 +64,8 @@ function Get-CodeCacheDirectory([string]$Path) {
     }
 }
 
-# Research captures live under .tmp. Search only the project's code trees for caches.
-foreach ($source in @("backend", "deploy", "frontend", "tools")) {
+# Search only the project's code trees for generated caches.
+foreach ($source in @("backend", "frontend")) {
     $codeRoot = Get-Item -LiteralPath (Join-Path $repoRoot $source) -ErrorAction SilentlyContinue
     if ($codeRoot -and $codeRoot.PSIsContainer -and -not ($codeRoot.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
         foreach ($cache in Get-CodeCacheDirectory $codeRoot.FullName) {

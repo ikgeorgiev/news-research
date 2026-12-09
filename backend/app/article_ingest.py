@@ -1,27 +1,40 @@
+"""Feed-level ingestion orchestration: polling, entry processing, commit, and telemetry."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 import logging
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-import re
 import time
 from typing import TypedDict
-from urllib.parse import urlparse
 
 import feedparser
-from sqlalchemy import and_, desc, or_, select
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-logger = logging.getLogger(__name__)
-
-from app.article_maintenance import _upsert_article_tickers
 from app.article_enrichment import enqueue_article_enrichment
-from app.constants import MIN_PERSIST_CONFIDENCE, TITLE_DEDUP_WINDOW_HOURS
+from app.article_maintenance import upsert_article_tickers
+from app.article_matching import (
+    ArticleMatch,
+    clamp_label,
+    extract_provider,
+    find_matching_article,
+    find_title_window_match,
+    upsert_article,
+)
+from app.constants import MIN_PERSIST_CONFIDENCE
 from app.enrichment_retry import RETRY_KEY, due_enrichment_entries, pending_retry, retry_is_due
-from app.page_access import reset_page_outcome, get_page_outcome, retry_deadline
-from app.page_body_capture import capture_page_body, captured_page_body
+from app.feed_entries import (
+    LANGUAGE_SEGMENT_PATTERN,
+    EntryResult,
+    PreparedFeedEntry,
+    extract_entry_language,
+    matches_detached_raw_row,
+    prepare_feed_entries,
+    primary_language,
+    prioritize_feed_matches,
+    should_skip_entry_language,
+)
 from app.feed_runtime import (
     _extract_retry_after_seconds,
     _fetch_feed_with_retries,
@@ -32,38 +45,55 @@ from app.feed_runtime import (
     _reset_feed_failure_backoff,
     _update_feed_http_cache,
 )
-from app.models import Article, ArticleEnrichment, IngestionRun, RawFeedItem, Source
+from app.issuer_window import issuer_session
+from app.models import Article, ArticleEnrichment, IngestionRun, Source
 from app.monitoring import observe_article_commit
-from app.pg_utils import acquire_article_dedupe_locks as _acquire_dedupe_locks
-from app.release_matching import release_identity, select_release_candidate
+from app.page_access import get_page_outcome, reset_page_outcome, retry_deadline
+from app.page_body_capture import capture_page_body, captured_page_body
 from app.raw_feed_items import (
     _acquire_raw_item_locks,
     _find_existing_raw_feed_item,
-    _prefetch_recorded_raw_keys,
     _persist_raw_feed_item,
+    _prefetch_recorded_raw_keys,
     _preserve_alt_feed_url,
 )
-from app.sse import notify_new_articles
+from app import reader_archive
 from app.sources import (
     PAGE_FETCH_CONFIGS,
     POLICY_GENERAL_ALLOWED,
+    SourcePageConfig,
     get_effective_source_policy,
-    _is_source_article_url,
+    is_source_article_url,
 )
-from app.research_timing import record_feed_receipt
+from app.sse import notify_new_articles
 from app.ticker_context import SymbolKeywordProfile
 from app.ticker_extraction import (
-    _canonical_businesswire_article_url,
-    _extract_entry_tickers,
-    _extract_source_fallback_tickers,
-    _is_businesswire_article_url,
-    _max_ticker_confidence,
-    _merge_ticker_hits,
-    _should_persist_entry,
-    _source_page_fetch_requires_network,
-    _verified_ticker_hits,
+    extract_entry_tickers,
+    extract_source_fallback_tickers,
+    max_ticker_confidence,
+    merge_ticker_hits,
+    should_persist_entry,
+    source_page_fetch_requires_network,
+    verified_ticker_hits,
 )
-from app.utils import GENERAL_SOURCE_CODE, article_content_hash, canonicalize_url, clean_summary_text, normalize_title, parse_datetime, sha256_str, to_utc
+from app.utils import clean_summary_text, sha256_str, to_utc
+
+logger = logging.getLogger(__name__)
+
+# Local aliases kept for unit-test monkeypatching on app.article_ingest.
+_clamp_label = clamp_label
+_extract_provider = extract_provider
+_find_matching_article = find_matching_article
+_find_title_window_match = find_title_window_match
+_upsert_article = upsert_article
+_prepare_feed_entries = prepare_feed_entries
+_prioritize_feed_matches = prioritize_feed_matches
+_matches_detached_raw_row = matches_detached_raw_row
+_extract_entry_language = extract_entry_language
+_primary_language = primary_language
+_should_skip_entry_language = should_skip_entry_language
+_extract_source_fallback_tickers = extract_source_fallback_tickers
+_source_page_fetch_requires_network = source_page_fetch_requires_network
 
 
 class IngestFeedResult(TypedDict):
@@ -76,399 +106,7 @@ class IngestFeedResult(TypedDict):
     error: str | None
 
 
-def _clamp_label(value: str | None, max_len: int = 120) -> str:
-    text = (value or "").strip()
-    if len(text) <= max_len:
-        return text
-    return text[:max_len]
-
-
-def _extract_provider(entry: feedparser.FeedParserDict, fallback: str) -> str:
-    source = entry.get("source")
-    if isinstance(source, dict):
-        title = source.get("title")
-        if title:
-            return _clamp_label(str(title))
-    if isinstance(source, str) and source.strip():
-        return _clamp_label(source)
-    return _clamp_label(fallback)
-
-
-@dataclass(slots=True)
-class ArticleMatch:
-    article: Article | None = None
-    matched_by_url: bool = False
-
-
-def _find_matching_article(
-    db: Session,
-    *,
-    url_hash: str,
-    title_hash: str,
-    window_start: datetime,
-    window_end: datetime,
-    source_code: str,
-    canonical_url: str | None = None,
-    raw_guid: str | None = None,
-    summary: str | None = None,
-) -> ArticleMatch:
-    article = db.scalar(select(Article).where(Article.canonical_url_hash == url_hash))
-    if article is not None:
-        return ArticleMatch(article=article, matched_by_url=True)
-
-    if source_code == GENERAL_SOURCE_CODE:
-        article = _find_title_window_match(
-            db,
-            title_hash=title_hash,
-            window_start=window_start,
-            window_end=window_end,
-            exclude_source_code=source_code,
-            identity=release_identity(canonical_url, raw_guid, source_code),
-            summary=summary,
-        )
-    else:
-        article = _find_title_window_match(
-            db,
-            title_hash=title_hash,
-            window_start=window_start,
-            window_end=window_end,
-            identity=release_identity(canonical_url, raw_guid, source_code),
-            summary=summary,
-        )
-    if article is not None:
-        return ArticleMatch(article=article, matched_by_url=False)
-
-    return ArticleMatch()
-
-
-def _find_title_window_match(
-    db: Session,
-    *,
-    title_hash: str,
-    window_start: datetime,
-    window_end: datetime,
-    exclude_source_code: str | None = None,
-    identity: tuple[str, str, str] | None = None,
-    summary: str | None = None,
-) -> Article | None:
-    conditions = [
-        or_(Article.title_normalized_hash == title_hash, Article.cluster_key == title_hash),
-        Article.published_at >= window_start,
-        Article.published_at <= window_end,
-    ]
-    if exclude_source_code and identity is None:
-        has_excluded_source = (
-            select(1)
-            .select_from(RawFeedItem)
-            .join(Source, Source.id == RawFeedItem.source_id)
-            .where(
-                and_(
-                    RawFeedItem.article_id == Article.id,
-                    Source.code == exclude_source_code,
-                )
-            )
-            .correlate(Article)
-            .exists()
-        )
-        has_any_raw = (
-            select(1)
-            .select_from(RawFeedItem)
-            .where(RawFeedItem.article_id == Article.id)
-            .correlate(Article)
-            .exists()
-        )
-        conditions.append(has_any_raw)
-        conditions.append(~has_excluded_source)
-    # Older exact-URL corrections updated cluster_key but left the former title
-    # hash. Check the stored headline before using either index as a title match.
-    rows = db.scalars(select(Article).where(and_(*conditions)).order_by(desc(Article.id)))
-    candidates = [article for article in rows if sha256_str(normalize_title(article.title)) == title_hash]
-    return select_release_candidate(db, candidates, identity=identity, summary=summary)
-
-
-def _upsert_article(
-    db: Session,
-    *,
-    source_code: str,
-    canonical_url: str,
-    title: str,
-    summary: str | None,
-    published_at: datetime,
-    source_name: str,
-    provider_name: str,
-    allow_url_match_overwrite: bool = True,
-    published_at_is_fallback: bool = False,
-    raw_guid: str | None = None,
-) -> tuple[Article, bool, bool]:
-    url_hash = sha256_str(canonical_url)
-    title_hash = sha256_str(normalize_title(title))
-
-    source_name = _clamp_label(source_name)
-    provider_name = _clamp_label(provider_name)
-    _acquire_dedupe_locks(db, url_hash, title_hash)
-
-    window_start = published_at - timedelta(hours=TITLE_DEDUP_WINDOW_HOURS)
-    window_end = published_at + timedelta(hours=TITLE_DEDUP_WINDOW_HOURS)
-
-    match = _find_matching_article(
-        db,
-        url_hash=url_hash,
-        title_hash=title_hash,
-        window_start=window_start,
-        window_end=window_end,
-        source_code=source_code,
-        canonical_url=canonical_url,
-        raw_guid=raw_guid,
-        summary=summary,
-    )
-    article = match.article
-    matched_by_url = match.matched_by_url
-    created = False
-
-    if article is None:
-        new_article = Article(
-            canonical_url=canonical_url,
-            canonical_url_hash=url_hash,
-            title=title,
-            summary=summary,
-            published_at=published_at,
-            source_name=source_name,
-            provider_name=provider_name,
-            content_hash=article_content_hash(title_hash, summary),
-            title_normalized_hash=title_hash,
-            cluster_key=title_hash,
-        )
-        try:
-            with db.begin_nested():
-                db.add(new_article)
-                db.flush()
-            article = new_article
-            created = True
-        except IntegrityError:
-            match = _find_matching_article(
-                db,
-                url_hash=url_hash,
-                title_hash=title_hash,
-                window_start=window_start,
-                window_end=window_end,
-                source_code=source_code,
-                canonical_url=canonical_url,
-                raw_guid=raw_guid,
-                summary=summary,
-            )
-            article = match.article
-            matched_by_url = match.matched_by_url
-            if article is None:
-                raise
-
-    if article is None:
-        raise RuntimeError("article upsert failed to resolve target row")
-
-    if not created and (not matched_by_url or allow_url_match_overwrite):
-        if matched_by_url:
-            # Same URL, exact source — safe to overwrite all fields.
-            article.title = title
-            article.source_name = source_name
-            article.provider_name = provider_name
-            if summary:
-                article.summary = summary
-        elif summary and len(summary) > len(article.summary or ""):
-            # Syndicated copies can enrich the summary while retaining attribution.
-            article.summary = summary
-        article.title_normalized_hash = title_hash
-        article.cluster_key = title_hash
-        article.content_hash = article_content_hash(title_hash, article.summary)
-        if article.published_at is None or (
-            not published_at_is_fallback and to_utc(published_at) > to_utc(article.published_at)
-        ):
-            article.published_at = published_at
-
-    return article, created, matched_by_url
-
-
-@dataclass(slots=True)
-class EntryResult:
-    created_article: bool = False
-    persisted_raw: bool = False
-    has_article: bool = False
-    used_page_fetch: bool = False
-    page_lookup_seconds: float = 0.0
-    raw_guid: str | None = None
-    raw_pair: tuple[str, datetime | None] | None = None
-    reader_body: dict | None = None
-
-
-@dataclass(slots=True)
-class PreparedFeedEntry:
-    entry: dict
-    raw_title: str
-    title: str
-    raw_link: str
-    article_url: str
-    is_exact_source_url: bool
-    raw_pub_date: datetime | None
-    published_at: datetime
-    raw_guid: str | None
-    language: str | None = None
-
-
-LANGUAGE_SEGMENT_PATTERN = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$", re.IGNORECASE)
-
-
-def _primary_language(value: object) -> str | None:
-    text = str(value or "").strip().lower()
-    if not text:
-        return None
-    return re.split(r"[-_]", text, maxsplit=1)[0] or None
-
-
-def _extract_entry_language(entry: dict, raw_link: str) -> str | None:
-    language = _primary_language(entry.get("language") or entry.get("dc_language"))
-    if language:
-        return language
-
-    title_detail = entry.get("title_detail")
-    if isinstance(title_detail, dict):
-        language = _primary_language(title_detail.get("language"))
-        if language:
-            return language
-
-    parsed = urlparse(raw_link)
-    path_parts = [part for part in parsed.path.split("/") if part]
-    if path_parts and LANGUAGE_SEGMENT_PATTERN.match(path_parts[0]):
-        return _primary_language(path_parts[0])
-
-    for index, part in enumerate(path_parts):
-        if part.lower() != "news-release":
-            continue
-        for candidate in path_parts[index + 1 :]:
-            if LANGUAGE_SEGMENT_PATTERN.match(candidate):
-                return _primary_language(candidate)
-        break
-
-    return None
-
-
-def _should_skip_entry_language(source_code: str | None, language: str | None) -> bool:
-    # GlobeNewswire often publishes the same release in multiple languages with
-    # different URLs/titles.  Keep English when the feed gives us a language
-    # signal; keep unknown-language entries so older/stubbed feeds are not lost.
-    return source_code == "globenewswire" and language is not None and language != "en"
-
-
-def _matches_detached_raw_row(
-    row: RawFeedItem | None,
-    *,
-    prepared: PreparedFeedEntry,
-    raw_summary: str | None,
-    entry_source_name: str,
-) -> bool:
-    if row is None or row.article_id is not None:
-        return False
-    payload = row.raw_payload_json or {}
-    row_pub_date = to_utc(row.raw_pub_date) if row.raw_pub_date is not None else None
-    prepared_pub_date = (
-        to_utc(prepared.raw_pub_date)
-        if prepared.raw_pub_date is not None
-        else None
-    )
-    return (
-        (prepared.raw_guid is None or row.raw_guid == prepared.raw_guid)
-        and row.raw_title == prepared.raw_title
-        and row.raw_link == prepared.raw_link
-        and (prepared_pub_date is None or row_pub_date == prepared_pub_date)
-        and payload.get("summary") == raw_summary
-        and payload.get("source") == entry_source_name
-    )
-
-
-def _prepare_feed_entries(
-    entries: list,
-    now_utc: datetime,
-    *,
-    source_code: str | None = None,
-) -> list[PreparedFeedEntry]:
-    prepared: list[PreparedFeedEntry] = []
-    for entry in entries:
-        raw_title = str(entry.get("title") or "").strip()
-        title = clean_summary_text(raw_title)
-        raw_link_input = str(entry.get("link") or "").strip()
-        raw_link = canonicalize_url(raw_link_input)
-        if not title or not raw_link:
-            continue
-        language = _extract_entry_language(entry, raw_link)
-        if _should_skip_entry_language(source_code, language):
-            continue
-
-        parsed_input = urlparse(raw_link_input)
-        is_businesswire_link = _is_businesswire_article_url(raw_link)
-        article_url = raw_link
-        if is_businesswire_link:
-            article_url = _canonical_businesswire_article_url(raw_link)
-            is_exact_source_url = (
-                not parsed_input.query
-                and not parsed_input.fragment
-                and raw_link == article_url
-            )
-        else:
-            is_exact_source_url = raw_link == article_url
-
-        raw_pub_date = parse_datetime(entry.get("published"))
-        if raw_pub_date is None and "updated" in entry:
-            raw_pub_date = parse_datetime(entry["updated"])
-        published_at = raw_pub_date or now_utc
-        raw_guid = (
-            str(entry.get("id") or entry.get("guid") or "").strip() or None
-        )
-        prepared.append(
-            PreparedFeedEntry(
-                entry=entry,
-                raw_title=raw_title,
-                title=title,
-                raw_link=raw_link,
-                article_url=article_url,
-                is_exact_source_url=is_exact_source_url,
-                raw_pub_date=raw_pub_date,
-                published_at=published_at,
-                raw_guid=raw_guid,
-                language=language,
-            )
-        )
-    return prepared
-
-
-def _prioritize_feed_matches(
-    entries: list[PreparedFeedEntry],
-    feed_url: str,
-    known_symbols: set[str],
-    symbol_keywords: dict[str, SymbolKeywordProfile | frozenset[str]] | None,
-) -> list[PreparedFeedEntry]:
-    """Keep page lookups from delaying entries already matched by the feed.
-
-    This only schedules work; the normal persistence checks still validate every
-    entry. Preserve feed order within each group, including page-fetch budgets.
-    """
-    ready: list[PreparedFeedEntry] = []
-    remaining: list[PreparedFeedEntry] = []
-    for prepared in entries:
-        try:
-            summary = clean_summary_text(str(
-                prepared.entry.get("summary") or prepared.entry.get("description") or ""
-            ).strip())
-            hits = _extract_entry_tickers(
-                prepared.title, summary or "", prepared.raw_link, feed_url,
-                known_symbols, symbol_keywords=symbol_keywords,
-            )
-            matched = _max_ticker_confidence(hits) >= MIN_PERSIST_CONFIDENCE
-        except Exception:
-            # Classification errors must retain the existing per-entry fault
-            # isolation instead of failing the whole response during scheduling.
-            matched = False
-        (ready if matched else remaining).append(prepared)
-    return ready + remaining
-
-
-def _process_single_entry(
+def process_single_entry(
     db: Session,
     *,
     prepared: PreparedFeedEntry,
@@ -479,7 +117,7 @@ def _process_single_entry(
     known_symbols: set[str],
     symbol_to_id: dict[str, int],
     timeout_seconds: int,
-    page_config,
+    page_config: SourcePageConfig | None,
     source_page_timeout_seconds: int | None = None,
     persistence_policy_override: str | None = None,
     recorded_guids: set[str],
@@ -540,9 +178,7 @@ def _process_single_entry(
         )
         summary = clean_summary_text(raw_summary)
 
-        entry_source_name = _extract_provider(
-            prepared.entry, source_name
-        )
+        entry_source_name = extract_provider(prepared.entry, source_name)
         existing_detached_raw = None
         if persistence_policy_override is not None or page_config is not None or page_fetch_deferred:
             existing_detached_raw = _find_existing_raw_feed_item(
@@ -552,7 +188,7 @@ def _process_single_entry(
             # extraction is able to validate it. Keep the detached raw row for
             # dedupe, but still re-run extraction so later polls can recover
             # and attach the row once validation succeeds.
-            if existing_detached_raw is not None and not _matches_detached_raw_row(
+            if existing_detached_raw is not None and not matches_detached_raw_row(
                 existing_detached_raw,
                 prepared=prepared,
                 raw_summary=raw_summary,
@@ -560,7 +196,7 @@ def _process_single_entry(
             ):
                 existing_detached_raw = None
 
-        ticker_hits = _extract_entry_tickers(
+        ticker_hits = extract_entry_tickers(
             prepared.title,
             summary or "",
             prepared.raw_link,
@@ -568,13 +204,16 @@ def _process_single_entry(
             known_symbols,
             symbol_keywords=symbol_keywords,
         )
-        max_hit_conf = _max_ticker_confidence(ticker_hits)
-        previous_retry = ((existing_detached_raw.raw_payload_json or {}).get(RETRY_KEY)
-                          if existing_detached_raw is not None else None)
+        max_hit_conf = max_ticker_confidence(ticker_hits)
+        previous_retry = (
+            (existing_detached_raw.raw_payload_json or {}).get(RETRY_KEY)
+            if existing_detached_raw is not None
+            else None
+        )
         enrichment_retry = None
         now = datetime.now(timezone.utc)
         config_for_retry = page_config or PAGE_FETCH_CONFIGS.get(source.code)
-        can_retry = config_for_retry is not None and _is_source_article_url(
+        can_retry = config_for_retry is not None and is_source_article_url(
             prepared.raw_link, config_for_retry.hostname_suffix,
         )
         if max_hit_conf < MIN_PERSIST_CONFIDENCE and can_retry:
@@ -610,11 +249,16 @@ def _process_single_entry(
             # None means no usable page; an empty dict means extraction ran
             # successfully but found no validated fund. Only the former queues.
             if fallback_hits is None and can_retry:
-                enrichment_retry = pending_retry(previous_retry, attempted=True, now=datetime.now(timezone.utc), outcome=page_outcome)
+                enrichment_retry = pending_retry(
+                    previous_retry,
+                    attempted=True,
+                    now=datetime.now(timezone.utc),
+                    outcome=page_outcome,
+                )
             if fallback_hits:
-                _merge_ticker_hits(ticker_hits, fallback_hits)
+                merge_ticker_hits(ticker_hits, fallback_hits)
 
-        should_persist_tickers = _should_persist_entry(
+        should_persist_tickers = should_persist_entry(
             source.code,
             ticker_hits,
             persistence_policy_override=persistence_policy_override,
@@ -635,21 +279,13 @@ def _process_single_entry(
         ):
             existing_article_id = db.scalar(
                 select(Article.id)
-                .where(
-                    Article.canonical_url_hash
-                    == sha256_str(prepared.article_url)
-                )
+                .where(Article.canonical_url_hash == sha256_str(prepared.article_url))
                 .limit(1)
             )
-            allow_existing_exact_url = (
-                existing_article_id is not None
-            )
-        effective_ticker_hits = _verified_ticker_hits(
-            source.code,
-            ticker_hits,
-        )
+            allow_existing_exact_url = existing_article_id is not None
+        effective_ticker_hits = verified_ticker_hits(source.code, ticker_hits)
         if should_persist_tickers or allow_existing_exact_url:
-            article, created, matched_by_url = _upsert_article(
+            article, created, matched_by_url = upsert_article(
                 db,
                 source_code=source.code,
                 canonical_url=prepared.article_url,
@@ -668,10 +304,11 @@ def _process_single_entry(
             # A truncated RSS replay must not erase later full-page coverage,
             # including after the raw-feed retention window has elapsed.
             preserve_page_coverage = (
-                not created and not result.used_page_fetch
+                not created
+                and not result.used_page_fetch
                 and db.get(ArticleEnrichment, article.id) is not None
             )
-            _upsert_article_tickers(
+            upsert_article_tickers(
                 db,
                 article.id,
                 effective_ticker_hits,
@@ -686,18 +323,29 @@ def _process_single_entry(
                 ),
             )
 
-        if (postcommit_enrichment_enabled and article is not None
-                and effective_ticker_hits and not result.used_page_fetch):
+        if (
+            postcommit_enrichment_enabled
+            and article is not None
+            and effective_ticker_hits
+            and not result.used_page_fetch
+        ):
             enqueue_article_enrichment(
-                db, article=article, source=source,
-                page_url=prepared.raw_link, feed_url=feed_url,
+                db,
+                article=article,
+                source=source,
+                page_url=prepared.raw_link,
+                feed_url=feed_url,
             )
 
         captured = captured_page_body()
-        if article is not None and captured and captured['page_url'] == prepared.raw_link:
-            result.reader_body = {**captured, 'article_id': article.id,
-                'article_url': article.canonical_url, 'title': article.title,
-                'published_at': to_utc(article.published_at).isoformat()}
+        if article is not None and captured and captured["page_url"] == prepared.raw_link:
+            result.reader_body = {
+                **captured,
+                "article_id": article.id,
+                "article_url": article.canonical_url,
+                "title": article.title,
+                "published_at": to_utc(article.published_at).isoformat(),
+            }
 
         _persist_raw_feed_item(
             db,
@@ -716,6 +364,164 @@ def _process_single_entry(
         result.raw_pair = (prepared.raw_link, prepared.raw_pub_date)
 
     return result
+
+
+_process_single_entry = process_single_entry
+
+
+def _resolve_issuer_baseline(
+    db: Session,
+    *,
+    source: Source,
+    feed_url: str,
+    issuer_feed_start: datetime | None,
+) -> tuple[bool, datetime | None]:
+    if issuer_feed_start is None:
+        raise ValueError("Issuer baseline requires explicit enrollment")
+    active, session_start, _ = issuer_session(issuer_feed_start)
+    if not active:
+        return False, None
+    # Persist baseline completion in the existing run ledger. Repeated app
+    # starts in the same session reuse it; a new weekday needs a fresh 200.
+    cutoff = db.scalar(
+        select(IngestionRun.finished_at)
+        .where(
+            IngestionRun.source_id == source.id,
+            IngestionRun.feed_url == feed_url,
+            IngestionRun.status == "issuer_baseline",
+            IngestionRun.started_at >= session_start,
+            IngestionRun.finished_at.is_not(None),
+        )
+        .order_by(IngestionRun.finished_at)
+        .limit(1)
+    )
+    return True, to_utc(cutoff) if cutoff is not None else None
+
+
+def _merge_due_enrichment_retries(
+    db: Session,
+    *,
+    source: Source,
+    feed_url: str,
+    prepared_entries: list[PreparedFeedEntry],
+    now_utc: datetime,
+    issuer_baseline_required: bool,
+    enrollment_cutoff: datetime | None,
+) -> list[PreparedFeedEntry]:
+    pending = prepare_feed_entries(
+        due_enrichment_entries(db, source.id, feed_url),
+        now_utc,
+        source_code=source.code,
+    )
+    if issuer_baseline_required and enrollment_cutoff is not None:
+        pending = [
+            item
+            for item in pending
+            if item.raw_pub_date is not None and item.raw_pub_date > enrollment_cutoff
+        ]
+
+    def entry_key(item: PreparedFeedEntry) -> tuple:
+        return ("guid", item.raw_guid) if item.raw_guid else ("url", item.raw_link, item.raw_pub_date)
+
+    current = {entry_key(item): item for item in prepared_entries}
+    pending_keys = {entry_key(item) for item in pending}
+    ordered: list[PreparedFeedEntry] = []
+    for item in pending:
+        selected = current.get(entry_key(item), item)
+        selected.entry = dict(
+            selected.entry,
+            _enrichment_queued_at=item.entry.get("_enrichment_queued_at"),
+        )
+        ordered.append(selected)
+    # Due retries get a fair share before fresh page-dependent work;
+    # feed-validated headlines are still prioritized below.
+    return ordered + [item for item in prepared_entries if entry_key(item) not in pending_keys]
+
+
+def _compute_page_fetch_budget(
+    *,
+    source_code: str,
+    feed_url: str,
+    persistence_policy_override: str | None,
+    globenewswire_max: int,
+    businesswire_max: int,
+    prepared_entries: list[PreparedFeedEntry],
+    recorded_guids: set[str],
+    recorded_pairs: set[tuple[str, datetime | None]],
+) -> tuple[int | None, int | None]:
+    if source_code == "globenewswire":
+        page_fetches_remaining: int | None = globenewswire_max
+    elif (
+        source_code == "businesswire"
+        and get_effective_source_policy(
+            source_code,
+            feed_url=feed_url,
+            persistence_policy_override=persistence_policy_override,
+        )
+        != POLICY_GENERAL_ALLOWED
+    ):
+        page_fetches_remaining = businesswire_max
+    else:
+        page_fetches_remaining = None
+
+    retry_fetches_remaining = page_fetches_remaining
+    if page_fetches_remaining is not None and page_fetches_remaining >= 2:
+        # Due retries run first, but must not consume every slot while
+        # current-feed work is waiting. Keep one lookup available for
+        # current items; retries retain the rest of the existing cap.
+        # Already attached entries need no reservation. On a 304 the
+        # full allowance remains available to durable pending work.
+        has_current_work = any(
+            "_enrichment_queued_at" not in item.entry
+            and (not item.raw_guid or item.raw_guid not in recorded_guids)
+            and (item.raw_link, item.raw_pub_date) not in recorded_pairs
+            for item in prepared_entries
+        )
+        if has_current_work:
+            retry_fetches_remaining -= 1
+    return page_fetches_remaining, retry_fetches_remaining
+
+
+def _emit_article_commit_telemetry(
+    *,
+    source_code: str,
+    feed_url: str,
+    prepared: PreparedFeedEntry,
+    entry_result: EntryResult,
+    feed_received_at: datetime,
+    committed_at: datetime,
+    fetch_started: float,
+    feed_received: float,
+    processing_started: float,
+    commit_started: float,
+    commit_finished: float,
+    notification_started: float,
+    notification_finished: float,
+    notification_ok: bool,
+) -> None:
+    # Receipt is when this HTTP response became available, not when the
+    # publisher first released the story. Notification timing is the server
+    # call, not UI delivery.
+    latency_trace = {
+        "source": source_code,
+        "discovery_kind": "pending_enrichment" if "_enrichment_queued_at" in prepared.entry else "feed_response",
+        "enrichment_queued_at": prepared.entry.get("_enrichment_queued_at"),
+        "feed_url": feed_url,
+        "article_url": prepared.article_url,
+        "feed_received_at": feed_received_at.isoformat(),
+        "committed_at": committed_at.isoformat(),
+        "feed_request_ms": round((feed_received - fetch_started) * 1000, 3),
+        "wait_before_processing_ms": round((processing_started - feed_received) * 1000, 3),
+        "processing_ms": round((commit_started - processing_started) * 1000, 3),
+        "page_lookup_ms": round(entry_result.page_lookup_seconds * 1000, 3),
+        "commit_ms": round((commit_finished - commit_started) * 1000, 3),
+        "receipt_to_commit_ms": round((commit_finished - feed_received) * 1000, 3),
+        "notification_call_ms": round((notification_finished - notification_started) * 1000, 3),
+        "notification_ok": notification_ok,
+        "used_page_fetch": entry_result.used_page_fetch,
+    }
+    observe_article_commit(latency_trace)
+    logger.info("article_latency %s", json.dumps(latency_trace, sort_keys=True))
 
 
 def ingest_feed(
@@ -747,22 +553,23 @@ def ingest_feed(
 ) -> IngestFeedResult:
     issuer_baseline_cutoff = None
     if issuer_baseline_required:
-        from app.issuer_window import issuer_session
-        if issuer_feed_start is None:
-            raise ValueError('Issuer baseline requires explicit enrollment')
-        active, session_start, _ = issuer_session(issuer_feed_start)
+        active, issuer_baseline_cutoff = _resolve_issuer_baseline(
+            db,
+            source=source,
+            feed_url=feed_url,
+            issuer_feed_start=issuer_feed_start,
+        )
         if not active:
-            return dict(source=source.code, feed_url=feed_url, status='skipped_issuer_window',
-                        items_seen=0, items_inserted=0, notify_failed=False, error=None)
-        # Persist baseline completion in the existing run ledger. Repeated app
-        # starts in the same session reuse it; a new weekday needs a fresh 200.
-        issuer_baseline_cutoff = db.scalar(select(IngestionRun.finished_at).where(
-            IngestionRun.source_id == source.id, IngestionRun.feed_url == feed_url,
-            IngestionRun.status == 'issuer_baseline', IngestionRun.started_at >= session_start,
-            IngestionRun.finished_at.is_not(None),
-        ).order_by(IngestionRun.finished_at).limit(1))
-        if issuer_baseline_cutoff is not None:
-            issuer_baseline_cutoff = to_utc(issuer_baseline_cutoff)
+            return {
+                "source": source.code,
+                "feed_url": feed_url,
+                "status": "skipped_issuer_window",
+                "items_seen": 0,
+                "items_inserted": 0,
+                "notify_failed": False,
+                "error": None,
+            }
+
     run = IngestionRun(
         source_id=source.id,
         feed_url=feed_url,
@@ -779,12 +586,6 @@ def ingest_feed(
     status = "success"
     error_text: str | None = None
     entry_errors = 0
-    receipt_recorded = False
-    feed_request_started_at = None
-    feed_received_at = None
-    response = None
-    parsed = None
-    entries = []
     feed_state = _get_or_create_feed_poll_state(db, feed_url)
 
     try:
@@ -792,9 +593,7 @@ def ingest_feed(
         backoff_until = feed_state.backoff_until
         if backoff_until is not None and to_utc(backoff_until) > now_utc:
             status = "skipped_backoff"
-            error_text = (
-                f"Feed is in backoff until {to_utc(backoff_until).isoformat()}"
-            )
+            error_text = f"Feed is in backoff until {to_utc(backoff_until).isoformat()}"
             committed_items_inserted = 0
         else:
             conditional_headers = (
@@ -811,7 +610,6 @@ def ingest_feed(
             )
             trace_source_code = source.code
             fetch_started = time.perf_counter()
-            feed_request_started_at = datetime.now(timezone.utc)
             if issuer_feed_start is not None:
                 response = _fetch_issuer_feed(feed_url, feed_fetch_timeout, conditional_headers)
             else:
@@ -827,8 +625,8 @@ def ingest_feed(
             feed_received_at = datetime.now(timezone.utc)
             status_code = int(getattr(response, "status_code", 200) or 200)
             if issuer_baseline_required and issuer_baseline_cutoff is None and status_code != 200:
-                raise ValueError('A fresh full issuer response is required for the daily baseline')
-            source_name = _clamp_label(article_source_name or source.name)
+                raise ValueError("A fresh full issuer response is required for the daily baseline")
+            source_name = clamp_label(article_source_name or source.name)
             entries = []
             if status_code != 304:
                 parsed = feedparser.parse(response.content)
@@ -837,56 +635,39 @@ def ingest_feed(
                     raise ValueError("Unusable publisher feed")
                 feed_title = parsed.feed.get("title") if isinstance(parsed.feed, dict) else None
                 if source.code not in {"businesswire", "yahoo"} and feed_title:
-                    source_name = _clamp_label(str(feed_title))
+                    source_name = clamp_label(str(feed_title))
                 items_seen = len(entries)
 
-            record_feed_receipt(
-                source_code=trace_source_code, feed_url=feed_url,
-                request_started_at=feed_request_started_at, received_at=feed_received_at,
-                status_code=status_code, entries=entries,
-                parsed_version=getattr(parsed, "version", ""),
-                parse_bozo=getattr(parsed, "bozo", True),
-                feed_title_present=bool(getattr(parsed, "feed", {}).get("title")),
-            )
-            receipt_recorded = True
             now_utc = datetime.now(timezone.utc)
-            prepared_entries = _prepare_feed_entries(
+            prepared_entries = prepare_feed_entries(
                 entries,
                 now_utc,
                 source_code=source.code,
             )
 
+            enrollment_cutoff: datetime | None = None
             if issuer_feed_start is not None:
                 enrollment_cutoff = max(issuer_feed_start, issuer_baseline_cutoff or issuer_feed_start)
                 prepared_entries = [
-                    item for item in prepared_entries
+                    item
+                    for item in prepared_entries
                     if item.raw_pub_date is not None and item.raw_pub_date > enrollment_cutoff
                 ]
 
             if issuer_baseline_required and issuer_baseline_cutoff is None:
                 prepared_entries = []
-                status = 'issuer_baseline'
+                status = "issuer_baseline"
 
-            if source.code in PAGE_FETCH_CONFIGS and status != 'issuer_baseline':
-                pending = _prepare_feed_entries(
-                    due_enrichment_entries(db, source.id, feed_url), now_utc,
-                    source_code=source.code,
+            if source.code in PAGE_FETCH_CONFIGS and status != "issuer_baseline":
+                prepared_entries = _merge_due_enrichment_retries(
+                    db,
+                    source=source,
+                    feed_url=feed_url,
+                    prepared_entries=prepared_entries,
+                    now_utc=now_utc,
+                    issuer_baseline_required=issuer_baseline_required,
+                    enrollment_cutoff=enrollment_cutoff,
                 )
-                if issuer_baseline_required:
-                    pending = [item for item in pending if item.raw_pub_date is not None
-                               and item.raw_pub_date > enrollment_cutoff]
-                def entry_key(item):
-                    return ("guid", item.raw_guid) if item.raw_guid else ("url", item.raw_link, item.raw_pub_date)
-                current = {entry_key(item): item for item in prepared_entries}
-                pending_keys = {entry_key(item) for item in pending}
-                ordered = []
-                for item in pending:
-                    selected = current.get(entry_key(item), item)
-                    selected.entry = dict(selected.entry, _enrichment_queued_at=item.entry.get("_enrichment_queued_at"))
-                    ordered.append(selected)
-                # Due retries get a fair share before fresh page-dependent work;
-                # feed-validated headlines are still prioritized below.
-                prepared_entries = ordered + [item for item in prepared_entries if entry_key(item) not in pending_keys]
 
             recorded_guids, recorded_pairs = _prefetch_recorded_raw_keys(
                 db,
@@ -894,61 +675,44 @@ def ingest_feed(
                 prepared_entries=prepared_entries,
             )
 
-            provider_name = _clamp_label(source.name)
+            provider_name = clamp_label(source.name)
             page_config = PAGE_FETCH_CONFIGS.get(source.code)
             source_page_timeout_seconds = (
                 globenewswire_source_page_timeout_seconds
                 if source.code == "globenewswire"
                 else ingest_source_page_timeout_seconds
             )
-            page_fetches_remaining = (
-                globenewswire_source_page_max_fetches_per_feed
-                if source.code == "globenewswire"
-                else businesswire_source_page_max_fetches_per_feed
-                if source.code == "businesswire" and get_effective_source_policy(
-                    source.code, feed_url=feed_url,
-                    persistence_policy_override=persistence_policy_override,
-                ) != POLICY_GENERAL_ALLOWED
-                else None
+            page_fetches_remaining, retry_fetches_remaining = _compute_page_fetch_budget(
+                source_code=source.code,
+                feed_url=feed_url,
+                persistence_policy_override=persistence_policy_override,
+                globenewswire_max=globenewswire_source_page_max_fetches_per_feed,
+                businesswire_max=businesswire_source_page_max_fetches_per_feed,
+                prepared_entries=prepared_entries,
+                recorded_guids=recorded_guids,
+                recorded_pairs=recorded_pairs,
             )
-            retry_fetches_remaining = page_fetches_remaining
-            if page_fetches_remaining is not None and page_fetches_remaining >= 2:
-                # Due retries run first, but must not consume every slot while
-                # current-feed work is waiting. Keep one lookup available for
-                # current items; retries retain the rest of the existing cap.
-                # Already attached entries need no reservation. On a 304 the
-                # full allowance remains available to durable pending work.
-                has_current_work = any(
-                    "_enrichment_queued_at" not in item.entry
-                    and (not item.raw_guid or item.raw_guid not in recorded_guids)
-                    and (item.raw_link, item.raw_pub_date) not in recorded_pairs
-                    for item in prepared_entries
-                )
-                if has_current_work:
-                    retry_fetches_remaining -= 1
 
             if page_config is not None:
-                prepared_entries = _prioritize_feed_matches(
-                    prepared_entries, feed_url, known_symbols, symbol_keywords,
+                prepared_entries = prioritize_feed_matches(
+                    prepared_entries,
+                    feed_url,
+                    known_symbols,
+                    symbol_keywords,
                 )
 
             for prepared in prepared_entries:
                 is_pending_work = "_enrichment_queued_at" in prepared.entry
                 page_fetch_requires_network = False
                 effective_page_config = page_config
-                if (
-                    page_config is not None
-                    and page_fetches_remaining is not None
-                ):
+                if page_config is not None and page_fetches_remaining is not None:
                     page_fetch_requires_network = _source_page_fetch_requires_network(
                         prepared.raw_link,
                         page_config,
                     )
-                    if (
-                        page_fetch_requires_network
-                        and (page_fetches_remaining <= 0 or (
-                            is_pending_work and retry_fetches_remaining <= 0
-                        ))
+                    if page_fetch_requires_network and (
+                        page_fetches_remaining <= 0
+                        or (is_pending_work and retry_fetches_remaining <= 0)
                     ):
                         effective_page_config = None
                 try:
@@ -997,7 +761,10 @@ def ingest_feed(
                         if is_pending_work:
                             retry_fetches_remaining -= 1
                     entry_errors += 1
-                    error_text = f"Skipped {entry_errors} malformed entr{'y' if entry_errors == 1 else 'ies'}: {entry_exc}"
+                    error_text = (
+                        f"Skipped {entry_errors} malformed entr"
+                        f"{'y' if entry_errors == 1 else 'ies'}: {entry_exc}"
+                    )
                     continue
 
                 # Release this entry's raw/article locks before processing
@@ -1021,29 +788,22 @@ def ingest_feed(
                             notify_failed = True
                             logger.warning("pg_notify for new articles failed", exc_info=True)
                         notification_finished = time.perf_counter()
-                        # Receipt is when this HTTP response became available,
-                        # not when the publisher first released the story.
-                        # Notification timing is the server call, not UI delivery.
-                        latency_trace = {
-                            "source": trace_source_code,
-                            "discovery_kind": "pending_enrichment" if "_enrichment_queued_at" in prepared.entry else "feed_response",
-                            "enrichment_queued_at": prepared.entry.get("_enrichment_queued_at"),
-                            "feed_url": feed_url,
-                            "article_url": prepared.article_url,
-                            "feed_received_at": feed_received_at.isoformat(),
-                            "committed_at": committed_at.isoformat(),
-                            "feed_request_ms": round((feed_received - fetch_started) * 1000, 3),
-                            "wait_before_processing_ms": round((processing_started - feed_received) * 1000, 3),
-                            "processing_ms": round((commit_started - processing_started) * 1000, 3),
-                            "page_lookup_ms": round(entry_result.page_lookup_seconds * 1000, 3),
-                            "commit_ms": round((commit_finished - commit_started) * 1000, 3),
-                            "receipt_to_commit_ms": round((commit_finished - feed_received) * 1000, 3),
-                            "notification_call_ms": round((notification_finished - notification_started) * 1000, 3),
-                            "notification_ok": notification_ok,
-                            "used_page_fetch": entry_result.used_page_fetch,
-                        }
-                        observe_article_commit(latency_trace)
-                        logger.info("article_latency %s", json.dumps(latency_trace, sort_keys=True))
+                        _emit_article_commit_telemetry(
+                            source_code=trace_source_code,
+                            feed_url=feed_url,
+                            prepared=prepared,
+                            entry_result=entry_result,
+                            feed_received_at=feed_received_at,
+                            committed_at=committed_at,
+                            fetch_started=fetch_started,
+                            feed_received=feed_received,
+                            processing_started=processing_started,
+                            commit_started=commit_started,
+                            commit_finished=commit_finished,
+                            notification_started=notification_started,
+                            notification_finished=notification_finished,
+                            notification_ok=notification_ok,
+                        )
                     if entry_result.has_article and entry_result.raw_guid:
                         recorded_guids.add(entry_result.raw_guid)
                     if entry_result.has_article and entry_result.raw_pair:
@@ -1052,12 +812,14 @@ def ingest_feed(
                 # Save only after the article transaction and its ordinary
                 # notification have completed. Archive failures never replay it.
                 if reader_archive_directory is not None and entry_result.reader_body:
-                    from app.reader_archive import save_publisher_archive
                     try:
-                        save_publisher_archive(reader_archive_directory, **entry_result.reader_body)
+                        reader_archive.save_publisher_archive(reader_archive_directory, **entry_result.reader_body)
                     except (ValueError, OSError, TypeError):
-                        logger.warning('Reader archive unavailable article_id=%s',
-                            entry_result.reader_body['article_id'], exc_info=True)
+                        logger.warning(
+                            "Reader archive unavailable article_id=%s",
+                            entry_result.reader_body["article_id"],
+                            exc_info=True,
+                        )
 
             if entry_errors > 0 and error_text is None:
                 error_text = f"Skipped {entry_errors} malformed entr{'y' if entry_errors == 1 else 'ies'}."
@@ -1071,15 +833,6 @@ def ingest_feed(
             if issuer_feed_start is not None:
                 feed_state.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=60)
     except Exception as exc:
-        if feed_request_started_at is not None and not receipt_recorded:
-            error_response = getattr(exc, "response", None)
-            record_feed_receipt(
-                source_code=source.code, feed_url=feed_url,
-                request_started_at=feed_request_started_at,
-                received_at=feed_received_at or datetime.now(timezone.utc),
-                status_code=getattr(error_response, "status_code", getattr(response, "status_code", None)),
-                entries=entries, error_kind=type(exc).__name__,
-            )
         db.rollback()
         status = "failed"
         error_text = str(exc)
@@ -1099,7 +852,10 @@ def ingest_feed(
             if getattr(response, "status_code", None) in {401, 403, 404}:
                 feed_state.backoff_until = datetime.max.replace(tzinfo=timezone.utc)
             else:
-                feed_state.backoff_until = max(feed_state.backoff_until, retry_deadline(server_hint_seconds or 0, now_utc))
+                feed_state.backoff_until = max(
+                    feed_state.backoff_until,
+                    retry_deadline(server_hint_seconds or 0, now_utc),
+                )
 
     run.status = status
     run.items_seen = items_seen
@@ -1117,3 +873,25 @@ def ingest_feed(
         "notify_failed": notify_failed,
         "error": error_text,
     }
+
+
+__all__ = [
+    "ArticleMatch",
+    "EntryResult",
+    "IngestFeedResult",
+    "LANGUAGE_SEGMENT_PATTERN",
+    "PreparedFeedEntry",
+    "clamp_label",
+    "extract_entry_language",
+    "extract_provider",
+    "find_matching_article",
+    "find_title_window_match",
+    "ingest_feed",
+    "matches_detached_raw_row",
+    "prepare_feed_entries",
+    "primary_language",
+    "prioritize_feed_matches",
+    "process_single_entry",
+    "should_skip_entry_language",
+    "upsert_article",
+]

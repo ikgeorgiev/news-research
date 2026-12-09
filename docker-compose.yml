@@ -52,10 +52,6 @@ services:
       args:
         NEXT_PUBLIC_API_BASE: ${NEXT_PUBLIC_API_BASE:?NEXT_PUBLIC_API_BASE must be set for the frontend build}
     restart: unless-stopped
-    environment:
-      ARTICLE_BODY_ARCHIVE_DIR: /app/data/article-bodies
-    volumes:
-      - ./data/article-bodies:/app/data/article-bodies:ro
     depends_on:
       backend:
         condition: service_healthy

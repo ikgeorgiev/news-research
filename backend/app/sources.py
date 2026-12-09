@@ -433,3 +433,11 @@ def seed_sources(db: Session, source_feeds: list[SourceFeed]) -> None:
 
     if changed:
         db.commit()
+
+
+is_source_article_url = _is_source_article_url
+canonical_source_article_url = _canonical_source_article_url
+canonical_businesswire_article_url = _canonical_businesswire_article_url
+is_businesswire_article_url = _is_businesswire_article_url
+normalized_businesswire_fetch_url = _normalized_businesswire_fetch_url
+fetch_source_page_html = _fetch_source_page_html

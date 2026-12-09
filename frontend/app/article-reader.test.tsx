@@ -39,7 +39,7 @@ describe("in-app article reader", () => {
     expect(screen.getAllByRole("columnheader")).toHaveLength(2)
     expect(window.document.querySelector("dialog img")).toBeNull()
     expect(screen.getByRole("dialog")).toHaveTextContent('<img src=x onerror="alert(1)">')
-    expect(fetch).toHaveBeenCalledWith("/article-body/1634", expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(fetch).toHaveBeenCalledWith("/api/v1/news/1634/body", expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(openArticle).not.toHaveBeenCalled()
     expect(JSON.stringify(item)).toBe(before)
     fireEvent.click(screen.getByRole("button", { name: "Close article" }))

@@ -13,14 +13,16 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from app.article_maintenance import _upsert_article_tickers
+from app.article_maintenance import upsert_article_tickers
 from app.models import Article, ArticleEnrichment, ArticleTicker, Source
 from app.pg_utils import acquire_article_dedupe_locks
-from app.sources import PAGE_FETCH_CONFIGS, _is_source_article_url
+from app.sources import PAGE_FETCH_CONFIGS, is_source_article_url
 from app.sse import notify_new_articles
 from app.ticker_context import load_ticker_context
 from app.ticker_extraction import (
-    _extract_source_html_tickers, _fetch_source_page_html, _verified_ticker_hits,
+    _fetch_source_page_html,
+    extract_source_html_tickers,
+    verified_ticker_hits,
 )
 from app.utils import to_utc
 from app.page_access import reset_page_outcome, get_page_outcome
@@ -41,7 +43,7 @@ def enqueue_article_enrichment(db, *, article, source, page_url, feed_url):
     """Called inside the article transaction; never fetch a page here."""
     config = PAGE_FETCH_CONFIGS.get(source.code)
     now = utc_now()
-    if config is None or not _is_source_article_url(page_url, config.hostname_suffix):
+    if config is None or not is_source_article_url(page_url, config.hostname_suffix):
         return
     # Replayed history must not turn into an unbounded source-page backfill.
     if to_utc(article.published_at) < now - timedelta(days=2):
@@ -162,7 +164,7 @@ def _finish(factory, claim, html, timings=None, page_outcome=None, *, archive_di
         # or fund keyword rules while it was in flight are respected.
         validation_started = time.perf_counter()
         context = load_ticker_context(db)
-        hits = _verified_ticker_hits(source.code, _extract_source_html_tickers(
+        hits = verified_ticker_hits(source.code, extract_source_html_tickers(
             article.title, article.summary or "", claim.page_url, claim.feed_url,
             context.known_symbols, html, config, symbol_keywords=context.symbol_keywords,
         ))
@@ -171,7 +173,7 @@ def _finish(factory, claim, html, timings=None, page_outcome=None, *, archive_di
         ))}
         additions = {symbol: hit for symbol, hit in hits.items()
                      if context.symbol_to_id.get(symbol) not in existing}
-        _upsert_article_tickers(db, article.id, additions, context.symbol_to_id,
+        upsert_article_tickers(db, article.id, additions, context.symbol_to_id,
                                existing_rows=existing, prune_missing=False)
         changed = len(additions)
         job.status = "notify" if changed else "done"

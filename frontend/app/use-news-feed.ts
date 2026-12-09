@@ -6,7 +6,6 @@ import { fetchNews, fetchTickers } from "@/lib/api"
 import { buildApiUrl } from "@/lib/api-base"
 import { NewsItem, NewsResponse, TickerItem, Watchlist } from "@/lib/types"
 import { useEventSource } from "@/hooks/useEventSource"
-import { deliveryCheck } from "@/lib/delivery-check"
 
 import { buildNewsFilters, mergeUniqueNewsItems } from "./page-helpers"
 
@@ -233,7 +232,7 @@ export function useNewsFeed({
     return () => clearTimeout(id)
   }, [])
 
-  const sseConnected = useEventSource(sseUrl, () => { deliveryCheck.signal("sse"); triggerRefresh("auto") }, runtimeReady)
+  const sseConnected = useEventSource(sseUrl, () => triggerRefresh("auto"), runtimeReady)
 
   useEffect(() => {
     if (!runtimeReady) return
@@ -312,8 +311,6 @@ export function useNewsFeed({
     const feedEl = feedContainerRef.current
     const isReadingDeep = !!feedEl && feedEl.scrollTop > 160 && items.length > 0
     const isAutoRefresh = sameQueryAsPrevious && refreshReason === "auto"
-    const checkRequest = deliveryCheck.beginRequest(!sameQueryAsPrevious ? "initial"
-      : isAutoRefresh ? isReadingDeep ? "queued" : "automatic" : "manual")
 
     // This request includes events received before it started. A new filter or
     // manual refresh also supersedes a queued update for the old request.
@@ -353,7 +350,6 @@ export function useNewsFeed({
     })
       .then((data) => {
         if (controller.signal.aborted) return
-        deliveryCheck.response(checkRequest, data.items)
         backgroundRefreshErrorLoggedRef.current = false
         if (data.global_summary) {
           setGlobalTrackedReadKeys(data.global_summary.tracked_read_keys)
@@ -389,7 +385,6 @@ export function useNewsFeed({
 
   const loadMore = async () => {
     if (!nextCursor || loading || pageControllerRef.current) return
-    const checkRequest = deliveryCheck.beginRequest("more")
     const { controller, clearDeadline } = startFeedRequest()
     pageControllerRef.current = { controller, cursor: nextCursor }
 
@@ -404,7 +399,6 @@ export function useNewsFeed({
         signal: controller.signal,
       })
       if (controller.signal.aborted) return
-      deliveryCheck.response(checkRequest, data.items)
       setFeed((previous) => previous.nextCursor === nextCursor ? {
         ...previous, items: mergeUniqueNewsItems(previous.items, data.items), nextCursor: data.next_cursor, paginated: true,
       } : previous)

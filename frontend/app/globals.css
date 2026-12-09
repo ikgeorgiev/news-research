@@ -718,21 +718,96 @@ button:disabled {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-secondary);
 }
-/* Optional, local delivery diagnostics. Collapsed by default. */
-.delivery-check-panel { flex-shrink: 0; border-bottom: 1px solid var(--border-color); background: var(--bg-panel); font-size: .78rem; }
-.delivery-check-panel > summary { cursor: pointer; padding: .55rem 1.5rem; color: var(--text-secondary); }
-.delivery-check-panel > summary > span:first-child { margin-right: .8rem; }
-.delivery-check-state { opacity: .65; }
-.delivery-check-active { color: var(--accent-blue); font-weight: 600; }
-.delivery-check-content { max-width: 64rem; padding: 0 1.5rem 1rem; color: var(--text-secondary); line-height: 1.65; }
-.delivery-check-content p { margin: .45rem 0; }
-.delivery-check-content small { display: block; max-width: 56rem; opacity: .8; }
-.delivery-check-actions { display: flex; flex-wrap: wrap; gap: .45rem; margin: .7rem 0; }
-.delivery-check-actions button { font: inherit; padding: .4rem .75rem; border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-primary); background: transparent; cursor: pointer; }
-.delivery-check-actions button:not(:disabled):hover { border-color: var(--accent-blue); }
-.delivery-check-actions button:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
-.delivery-check-actions button:disabled { opacity: .4; cursor: default; }
-@media (max-width: 640px) { .delivery-check-panel > summary, .delivery-check-content { padding-left: 1rem; padding-right: 1rem; } }
+
+/* Status strip controls moved from inline page styles. */
+.status-strip {
+  align-items: center;
+}
+
+.status-summary {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.status-error {
+  color: #f23645;
+}
+
+.ticker-error {
+  color: #f23645;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.icon-button.status-button {
+  cursor: pointer;
+  padding: 4px 12px;
+  font-size: 0.85rem;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.icon-button.status-button-active {
+  background: var(--accent-blue);
+  color: var(--text-solid);
+}
+
+.icon-button.status-button-error {
+  background: rgba(242, 54, 69, 0.15);
+  color: #f23645;
+}
+
+.push-error-text {
+  font-size: 0.75rem;
+  color: #f23645;
+  max-width: 240px;
+}
+
+.push-error-compact {
+  max-width: 200px;
+}
+
+.push-scope-badge {
+  padding: 4px 10px;
+  font-size: 0.8rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.push-scope-badge-active {
+  background: rgba(41, 98, 255, 0.15);
+  color: var(--accent-blue);
+}
+
+.view-mode-toggle {
+  display: flex;
+  gap: 0.25rem;
+  z-index: 10;
+}
+
+.icon-button.view-mode-button {
+  cursor: pointer;
+  padding: 4px 12px;
+  font-size: 0.75rem;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.icon-button.view-mode-button.active {
+  background: var(--accent-blue);
+  color: var(--text-solid);
+}
 
 /* Compact navigation keeps the news feed readable on phones and small tablets. */
 @media (max-width: 820px) {
@@ -759,5 +834,4 @@ button:disabled {
   .feed-row .metadata-row, .feed-row .source-and-tickers { flex-wrap: wrap; justify-content: flex-start; gap: .35rem .6rem; }
   .feed-row .actions { flex-direction: column; gap: .5rem; }
   .feed-row .stamp { white-space: normal; line-height: 1.5; font-size: .7rem; }
-  .delivery-check-panel[open] { max-height: 40dvh; overflow-y: auto; }
 }

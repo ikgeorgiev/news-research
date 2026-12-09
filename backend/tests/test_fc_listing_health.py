@@ -10,11 +10,11 @@ import pytest
 
 from app.financialcontent import runtime
 from app.financialcontent.health import listing_health
-from app.financialcontent.listings import GNW_ROUTE, GNW_URL, REPUBLISHER_ROUTES
+from app.financialcontent.listings import REPUBLISHER_ROUTES
 from app.financialcontent.store import Store
 
 BW='financialcontent-bw-index';FRANKLIN='financialcontent-franklin-index';DAY='2026-11-11'
-ROUTES=dict(REPUBLISHER_ROUTES)|{GNW_ROUTE:GNW_URL}
+ROUTES=dict(REPUBLISHER_ROUTES)
 CTX=SimpleNamespace(known_symbols={'ZZZ'},symbol_keywords={})
 
 
@@ -39,14 +39,13 @@ def assess(store,now=170,active=True,routes=ROUTES):
 def find(report,name):return next(r for r in report['routes'] if r['name']==name)
 
 
-def test_current_two_production_holds_are_not_hidden_by_review_route(store):
+def test_two_production_holds_report_unavailable_with_recorded_time(store):
     for route in [BW,FRANKLIN]:
         assert store.begin_listing(route,now=100,day=DAY,interval=60) is not None
         store.finish_listing(route,status=404,now=101,day=DAY)
-    full(store,GNW_ROUTE)
     h=assess(store)
-    assert h['status']=='degraded' and h['attention_required'] and h['held_route_count']==2
-    assert h['production_listing_status']=='unavailable' and h['review_listing_status']=='ok'
+    assert h['status']=='unavailable' and h['attention_required'] and h['held_route_count']==2
+    assert h['production_listing_status']=='unavailable'
     assert find(h,BW)['hold_response_recorded_at_utc']=='1970-01-01T00:01:41+00:00'
 
 
@@ -120,7 +119,7 @@ def test_unknown_inflight_remains_blocked_after_restart(store):
 def test_retry_after_remains_host_wide_and_explicit(store):
     assert store.begin_listing(BW,now=100,day=DAY,interval=30)=={}
     store.finish_listing(BW,status=429,now=101,day=DAY,retry_until=900,headers={'retry-after':'799'})
-    assert store.begin_listing(GNW_ROUTE,now=500,day=DAY,interval=60) is None
+    assert store.begin_listing(FRANKLIN,now=500,day=DAY,interval=60) is None
     h=assess(store,now=500)
     assert h['status']=='backoff' and h['backoff_until_utc']=='1970-01-01T00:15:00+00:00'
     assert len(store.inspect()['listing_diagnostics'])==1
@@ -133,12 +132,12 @@ def test_stale_success_is_visible_and_schedule_is_not_changed(store):
     assert store.inspect()==before
 
 
-def test_inactive_and_expired_review_route_do_not_claim_live_coverage(store):
+def test_inactive_and_disabled_persisted_route_do_not_claim_live_coverage(store):
     for route in ROUTES:full(store,route)
     assert assess(store,active=False)['status']=='inactive'
-    h=assess(store,routes=REPUBLISHER_ROUTES)
-    assert h['status']=='ok' and h['review_listing_status']=='inactive'
-    assert not find(h,GNW_ROUTE)['enabled'] and find(h,GNW_ROUTE)['status']=='inactive'
+    h=assess(store,routes={BW: ROUTES[BW]})
+    assert h['status']=='ok'
+    assert not find(h,FRANKLIN)['enabled'] and find(h,FRANKLIN)['status']=='inactive'
     assert h['freshness_is_not_complete_coverage']
 
 

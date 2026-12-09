@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
@@ -17,10 +18,12 @@ from app.article_filters import (
     mapped_or_provider_unmapped_condition,
     source_id_by_name_subquery,
 )
+from app.config import get_settings
 from app.database import get_db
 from app.deps import require_admin_api_key
 from app.models import Article, ArticleTicker, Ticker
 from app.query_utils import iter_chunks, prefix_literal_pattern
+from app.reader_archive import ReaderArchiveInvalidError, load_reader_archive
 from app.schemas import (
     MarkAlertsSentRequest,
     MarkAlertsSentResponse,
@@ -396,6 +399,21 @@ def get_news_item(article_id: int, db: Session = Depends(get_db)):
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
     return _serialize_news_item(row)
+
+
+@news_router.get("/news/{article_id}/body")
+def get_news_article_body(article_id: int):
+    if article_id <= 0 or article_id > 9_999_999_999:
+        return Response(status_code=400, headers={"Cache-Control": "no-store"})
+    try:
+        document = load_reader_archive(get_settings().article_body_archive_dir, article_id)
+    except FileNotFoundError:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    except ReaderArchiveInvalidError:
+        return Response(status_code=422, headers={"Cache-Control": "no-store"})
+    except OSError:
+        return Response(status_code=503, headers={"Cache-Control": "no-store"})
+    return JSONResponse(content=document, headers={"Cache-Control": "private, max-age=60"})
 
 
 @news_router.post(

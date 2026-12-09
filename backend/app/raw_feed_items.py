@@ -14,7 +14,7 @@ from app.pg_utils import hash_hex_to_signed_bigint
 from app.utils import sha256_str, to_json_safe
 
 if TYPE_CHECKING:
-    from app.article_ingest import PreparedFeedEntry
+    from app.feed_entries import PreparedFeedEntry
 
 try:
     from sqlalchemy.dialects.postgresql import insert as pg_insert

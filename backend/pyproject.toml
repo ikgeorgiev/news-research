@@ -1,0 +1,10 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "B"]
+ignore = [
+    "E501",  # Line length enforced progressively, not as a hard CI failure
+    "B008",  # FastAPI Depends(...) / Query(...) in endpoint defaults
+]

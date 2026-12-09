@@ -43,17 +43,9 @@ _tmpbuild/
 # Local dev scripts
 dev-*.sh
 
-# Research scratch files
-.tmp_*.js
-.tmp_*.html
+# Research & scratch files
 .tmp/
 **/.tmp/
-.research-src/
-.playwright-mcp/
-dropped_yahoo_entries.json
-websub_results.json
-
-# Database files
 *.db
 
 # Generated, validated local article reader archives
