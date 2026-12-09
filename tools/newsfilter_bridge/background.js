@@ -17,7 +17,9 @@ async function stopCapture(reason,closeReceiver=false) {
   if(closeReceiver) {
     try {
       const response=await fetch(LOCAL.replace('/newsfilter','/stop'),{method:'POST',redirect:'error',credentials:'omit',
-        headers:{'Content-Type':'application/json','Authorization':'Bearer '+pairing.token},body:JSON.stringify({reason}),signal:AbortSignal.timeout(5000)});
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+pairing.token},
+        body:JSON.stringify({reason:['held','receiver_status_invalid'].includes(reason)?'receiver_error':reason}),
+        signal:AbortSignal.timeout(5000)});
       const confirmed=response.ok&&(await response.json()).status==='stopping';
       const state=await chrome.storage.session.get('pairing');
       if(!state.pairing) await chrome.storage.session.set({captureState:{status:'stopped',reason,receiverStopped:confirmed}});

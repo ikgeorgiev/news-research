@@ -45,8 +45,7 @@ def isolated_page_controls(monkeypatch):
 
 
 @pytest.fixture
-def disposable_postgres_engine():
-    """Isolate real row-lock and notification tests from all other tables."""
+def disposable_postgres_url():
     database_url = os.getenv("CEF_DISPOSABLE_TEST_URL")
     if not database_url:
         pytest.skip("Set CEF_DISPOSABLE_TEST_URL to run disposable PostgreSQL tests")
@@ -54,9 +53,15 @@ def disposable_postgres_engine():
     assert (url.drivername, url.host, url.database, url.username) == (
         "postgresql+psycopg", "127.0.0.1", "cef_study_disposable", "cef_test",
     )
+    return url
+
+
+@pytest.fixture
+def disposable_postgres_engine(disposable_postgres_url):
+    """Isolate real row-lock and notification tests from all other tables."""
     schema = "cef_test_" + uuid4().hex
-    admin = create_engine(url)
-    engine = create_engine(url, connect_args={
+    admin = create_engine(disposable_postgres_url)
+    engine = create_engine(disposable_postgres_url, connect_args={
         "connect_timeout": 5,
         "options": f"-c search_path={schema} -c statement_timeout=5000 -c lock_timeout=4000",
     })

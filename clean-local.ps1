@@ -14,14 +14,14 @@ $pathsToRemove = @(
     "coverage.xml",
     "htmlcov",
     ".pytest_cache",
+    ".ruff_cache",
+    "__pycache__",
     "backend\.coverage",
     "backend\coverage",
     "backend\coverage.xml",
     "backend\htmlcov",
     "backend\.pytest_cache",
     "backend\.ruff_cache",
-    "backend\backend",
-    "backend\tests\.tmp",
     "frontend\coverage",
     "frontend\.next",
     "frontend\next-env.d.ts",
@@ -35,26 +35,43 @@ if ($Dependencies) {
     )
 }
 
-foreach ($relativePath in $pathsToRemove) {
-    $targetPath = Join-Path $repoRoot $relativePath
-    if ((Test-Path -LiteralPath $targetPath) -and $PSCmdlet.ShouldProcess($targetPath, "Remove generated path")) {
+:generatedPath foreach ($relativePath in $pathsToRemove) {
+    $targetPath = $repoRoot
+    foreach ($component in $relativePath.Split('\')) {
+        $targetPath = Join-Path $targetPath $component
+        $target = Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
+        if (-not $target -or ($target.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            continue generatedPath
+        }
+    }
+    if ($PSCmdlet.ShouldProcess($targetPath, "Remove generated path")) {
         Write-Host "Removing $relativePath"
         Remove-Item -LiteralPath $targetPath -Recurse -Force
     }
 }
 
-$directoryPatterns = @("__pycache__", ".pytest_cache", ".ruff_cache", ".tmp")
-foreach ($pattern in $directoryPatterns) {
-    Get-ChildItem -Path $repoRoot -Directory -Recurse -Force |
-        Where-Object {
-            $_.Name -eq $pattern -and
-            $_.FullName -notlike (Join-Path $repoRoot "backend\.venv*") -and
-            $_.FullName -notlike (Join-Path $repoRoot "frontend\node_modules*")
-        } |
-        ForEach-Object {
-            if ($PSCmdlet.ShouldProcess($_.FullName, "Remove generated directory")) {
-                Write-Host "Removing $($_.FullName.Substring($repoRoot.Length + 1))"
-                Remove-Item -LiteralPath $_.FullName -Recurse -Force
+function Get-CodeCacheDirectory([string]$Path) {
+    foreach ($child in Get-ChildItem -LiteralPath $Path -Directory -Force) {
+        if ($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            continue
+        }
+        if ($child.Name -in @("__pycache__", ".pytest_cache", ".ruff_cache")) {
+            $child
+        }
+        elseif ($child.Name -notin @(".tmp", ".venv", "node_modules", ".next")) {
+            Get-CodeCacheDirectory $child.FullName
+        }
+    }
+}
+
+# Research captures live under .tmp. Search only the project's code trees for caches.
+foreach ($source in @("backend", "deploy", "frontend", "tools")) {
+    $codeRoot = Get-Item -LiteralPath (Join-Path $repoRoot $source) -ErrorAction SilentlyContinue
+    if ($codeRoot -and $codeRoot.PSIsContainer -and -not ($codeRoot.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        foreach ($cache in Get-CodeCacheDirectory $codeRoot.FullName) {
+            if ($PSCmdlet.ShouldProcess($cache.FullName, "Remove generated directory")) {
+                Remove-Item -LiteralPath $cache.FullName -Recurse -Force
             }
         }
+    }
 }

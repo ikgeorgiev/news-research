@@ -8,7 +8,7 @@ import { NewsItem, NewsResponse, TickerItem, Watchlist } from "@/lib/types"
 import { useEventSource } from "@/hooks/useEventSource"
 import { deliveryCheck } from "@/lib/delivery-check"
 
-import { buildNewsFilters, dedupeById, mergeUniqueNewsItems } from "./page-helpers"
+import { buildNewsFilters, mergeUniqueNewsItems } from "./page-helpers"
 
 const AUTO_REFRESH_POLL_MS = 30_000
 const AUTO_REFRESH_SSE_MS = 120_000
@@ -33,9 +33,11 @@ function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
 
-function refreshExistingItems(previous: NewsItem[], fetched: NewsItem[]): NewsItem[] {
-  const latestById = new Map(fetched.map((item) => [item.id, item]))
-  return previous.map((item) => latestById.get(item.id) ?? item)
+function publicationKey(item: NewsItem): string {
+  // The API emits UTC timestamps with optional microseconds. Preserve those
+  // digits when comparing the publication time used by the server cursor.
+  const [seconds, fraction = ""] = item.published_at.replace(/(?:Z|\+00:00)$/, "").split(".")
+  return seconds + "." + fraction.padEnd(6, "0")
 }
 
 type FeedState = {
@@ -50,44 +52,55 @@ const EMPTY_FEED: FeedState = {
   items: [], pendingNewItems: [], nextCursor: null, pendingCursor: null, paginated: false,
 }
 
-function showPending(feed: FeedState, head: NewsItem[] = []): FeedState {
+function showPending(feed: FeedState): FeedState {
   // A queued snapshot with its own cursor starts a new contiguous history.
   const tail = feed.pendingCursor ? [] : feed.items
   return {
     ...EMPTY_FEED,
-    items: mergeUniqueNewsItems(head, feed.pendingNewItems, tail),
+    items: mergeUniqueNewsItems(feed.pendingNewItems, tail),
     nextCursor: feed.pendingCursor ?? feed.nextCursor,
     paginated: true,
   }
 }
 
 function mergeLivePage(feed: FeedState, page: NewsResponse, queue: boolean): FeedState {
-  if (page.next_cursor === null) {
-    // This is the entire filtered feed. While reading, hold new headlines
-    // above the first surviving article behind the banner, in server order.
-    const visibleIds = new Set(feed.items.map(item => item.id))
-    const firstVisible = queue ? page.items.findIndex(item => visibleIds.has(item.id)) : 0
-    if (firstVisible > 0) {
-      return { ...EMPTY_FEED, items: page.items.slice(firstVisible), pendingNewItems: page.items.slice(0, firstVisible) }
+  let items = page.items
+  let nextCursor = page.next_cursor
+  if (page.next_cursor && items.length) {
+    const publicationById = new Map(items.map(item => [item.id, publicationKey(item)]))
+    const history = feed.pendingCursor ? feed.pendingNewItems : [...feed.pendingNewItems, ...feed.items]
+    const overlaps = history.some(item => {
+      const refreshedTime = publicationById.get(item.id)
+      return refreshedTime !== undefined && refreshedTime === publicationKey(item)
+    })
+    if (!overlaps) {
+      // A republished article can move across a gap. Only an unchanged cursor
+      // position establishes continuity with the refreshed page.
+      return queue
+        ? { ...feed, pendingNewItems: items, pendingCursor: nextCursor }
+        : { ...EMPTY_FEED, items, nextCursor }
     }
-    return { ...EMPTY_FEED, items: page.items }
+    const boundary = items[items.length - 1]
+    const boundaryTime = publicationKey(boundary)
+    const tail = history.filter(item => {
+      if (publicationById.has(item.id)) return false
+      const time = publicationKey(item)
+      return time < boundaryTime || (time === boundaryTime && item.id < boundary.id)
+    })
+    if (tail.length) {
+      items = [...items, ...tail]
+      nextCursor = feed.pendingCursor ?? feed.nextCursor
+    }
+    if (queue && feed.pendingCursor) {
+      return { ...feed, pendingNewItems: items, pendingCursor: nextCursor }
+    }
   }
-  const ids = new Set(page.items.map(item => item.id))
-  const overlaps = feed.pendingNewItems.some(item => ids.has(item.id))
-    || (!feed.pendingCursor && feed.items.some(item => ids.has(item.id)))
-  if (!overlaps) {
-    // A long outage can move every loaded row off the first page. Reusing
-    // the old cursor here would silently skip everything between snapshots.
-    return queue
-      ? { ...feed, pendingNewItems: page.items, pendingCursor: page.next_cursor }
-      : { ...EMPTY_FEED, items: page.items, nextCursor: page.next_cursor }
-  }
-  if (!queue) return showPending(feed, page.items)
-  return {
-    ...feed,
-    items: refreshExistingItems(feed.items, page.items),
-    pendingNewItems: mergeUniqueNewsItems(dedupeById(feed.items, page.items), feed.pendingNewItems),
-  }
+  const updated = { ...EMPTY_FEED, items, nextCursor, paginated: page.next_cursor !== null }
+  if (!queue) return updated
+  const visibleIds = new Set(feed.items.map(item => item.id))
+  const firstVisible = items.findIndex(item => visibleIds.has(item.id))
+  if (firstVisible <= 0) return updated
+  return { ...updated, items: items.slice(firstVisible), pendingNewItems: items.slice(0, firstVisible) }
 }
 
 export function useNewsFeed({

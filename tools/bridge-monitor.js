@@ -35,8 +35,8 @@
         const result=await response.json();
         const current=await chrome.storage.session.get('pairing');
         if(current.pairing?.captureId!==p.captureId || current.pairing?.token!==p.token) return;
-        if(recovery && result.status!=='ok') {
-          await recovery.record('receiver_status_terminal',p,{http_status:httpStatus});
+        if(result.status!=='ok') {
+          if(recovery) await recovery.record('receiver_status_terminal',p,{http_status:httpStatus});
           await stopCapture(result.status==='held'?'held':'receiver_status_invalid',true);return;
         }
         await chrome.storage.session.set({receiverStatus:result});

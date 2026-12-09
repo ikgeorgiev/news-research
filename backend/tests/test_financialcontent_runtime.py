@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
@@ -50,7 +51,7 @@ def test_import_required_and_no_existing_study_database(tmp_path):
     fresh = Store(tmp_path/'fresh.sqlite')
     assert fresh.begin_listing(ROUTE, now=100, day=DAY, interval=30) is None
     path = tmp_path/'study.sqlite'
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute('CREATE TABLE candidates(id INTEGER)')
     with pytest.raises(ValueError, match='not the production'):
         Store(path)

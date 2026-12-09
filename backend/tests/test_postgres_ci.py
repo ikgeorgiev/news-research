@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from uuid import uuid4
 
 import pytest
@@ -11,17 +10,9 @@ from app.models import RawFeedItem, Source
 from app.raw_feed_items import _upsert_raw_feed_item
 
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-
-pytestmark = pytest.mark.skipif(
-    not DATABASE_URL or not DATABASE_URL.startswith("postgresql+psycopg://"),
-    reason="Postgres-only integration coverage",
-)
-
-
 @pytest.fixture()
-def postgres_engine():
-    engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+def postgres_engine(disposable_postgres_url):
+    engine = create_engine(disposable_postgres_url, pool_pre_ping=True)
     try:
         yield engine
     finally:

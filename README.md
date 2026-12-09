@@ -99,9 +99,10 @@ Script notes:
 - `dev-db.ps1` starts only the `db` service (`docker compose up -d db`).
 - `dev-backend.ps1` uses `backend/.venv`, resolves DB credentials/name and admin settings from the repo root `.env`, applies its local `-DbHost` / `-DbPort` parameters, overrides the ticker/CORS values needed for local dev, synchronizes exact dependency pins when the environment is missing or stale, and creates the target DB if absent.
 - `dev-backend.ps1` runs `python migrate.py` before starting the API so local schema stays aligned with the app.
+- The launcher honors `SCHEDULER_ENABLED` from the process environment or root `.env`. Use `-DisableScheduler` to turn off collection for one run.
 - If a local database already has the pre-Alembic schema, the migration bootstrap stamps it at the baseline revision and then applies future migrations normally.
 - `dev-frontend.ps1` synchronizes missing or stale `frontend/node_modules` with `npm ci` and sets `NEXT_PUBLIC_API_BASE` to `http://127.0.0.1:8001`.
-- `clean-local.ps1` removes generated caches and build output while preserving installed dependencies. Pass `-Dependencies` for a full local dependency reset.
+- `clean-local.ps1` removes generated caches and build output. Both cleanup modes preserve research captures in `.tmp/`. Pass `-Dependencies` to remove the backend virtual environment and frontend dependencies too.
 - If `ADMIN_API_KEY` is blank in `.env`, `dev-backend.ps1` generates an undisclosed temporary key so admin routes stay protected. Set an explicit value before starting when you need to call those routes.
 - You can override ports/host with script params (for example `.\dev-frontend.ps1 -Port 3010`).
 

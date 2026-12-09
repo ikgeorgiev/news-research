@@ -114,11 +114,6 @@ export function matchesNewsFilters(item: NewsItem, filters: NewsFilterParams): b
     || item.tickers.some(ticker => ticker.toLowerCase().includes(query))
 }
 
-export function dedupeById<T extends { id: number }>(existing: T[], incoming: T[]): T[] {
-  const ids = new Set(existing.map((item) => item.id))
-  return incoming.filter((item) => !ids.has(item.id))
-}
-
 export function createWatchlistId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return `cwl_${crypto.randomUUID()}`

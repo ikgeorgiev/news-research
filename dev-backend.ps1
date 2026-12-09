@@ -18,15 +18,19 @@ $tickersCsv = Join-Path $repoRoot "data\\cef_tickers.csv"
 # that need different local-dev behavior from Docker defaults. DATABASE_URL
 # and ADMIN_API_KEY are resolved through the same Settings class as the app
 # after the virtual environment is ready.
-$env:TICKERS_CSV_PATH = $tickersCsv
-$env:CORS_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3005,http://127.0.0.1:3005"
-$env:SCHEDULER_ENABLED = "true"
-if ($DisableScheduler) {
-    $env:SCHEDULER_ENABLED = "false"
+$previousEnvironment = @{}
+foreach ($key in @("TICKERS_CSV_PATH", "CORS_ORIGINS", "SCHEDULER_ENABLED", "DATABASE_URL", "ADMIN_API_KEY")) {
+    $previousEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
 }
 
 Push-Location $backendDir
 try {
+    $env:TICKERS_CSV_PATH = $tickersCsv
+    $env:CORS_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3005,http://127.0.0.1:3005"
+    if ($DisableScheduler) {
+        $env:SCHEDULER_ENABLED = "false"
+    }
+
     $venvPython = Join-Path $backendDir ".venv\\Scripts\\python.exe"
     if (-not (Test-Path $venvPython)) {
         Write-Host "Creating backend virtual environment..."
@@ -207,4 +211,11 @@ except Exception as target_error:
 }
 finally {
     Pop-Location
+    foreach ($key in $previousEnvironment.Keys) {
+        if ($null -eq $previousEnvironment[$key]) {
+            Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue
+        } else {
+            Set-Item -LiteralPath "Env:$key" -Value $previousEnvironment[$key]
+        }
+    }
 }

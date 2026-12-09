@@ -36,7 +36,7 @@ function render() {
     : reason==='oversized_capture'?'Capture stopped because the copied response exceeded the local size limit. The saved updates remain available.'
     : reason==='start_failed'?'The extension could not attach to this page. Capture did not start.'
     : reason==='local_receiver_unavailable'?errors.local_receiver_unavailable
-    : ['held','native_error','receiver_error'].includes(reason)?'Capture stopped after a source or receiver error. The saved evidence is ready for review.'
+    : ['held','native_error','receiver_error','receiver_status_invalid'].includes(reason)?'Capture stopped after a source or receiver error. The saved evidence is ready for review.'
     : p || reason==='expired_connection'?'The session ended. Use a new code for another capture.'
     :'Open Newsfilter, enter the connection code, then start.';
   if(stale) $('status').textContent='No native news response for over three minutes. This interval is unobserved; a connected tab does not prove a live feed.';

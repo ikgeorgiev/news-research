@@ -212,6 +212,7 @@ def _upsert_article(
     source_name: str,
     provider_name: str,
     allow_url_match_overwrite: bool = True,
+    published_at_is_fallback: bool = False,
     raw_guid: str | None = None,
 ) -> tuple[Article, bool, bool]:
     url_hash = sha256_str(canonical_url)
@@ -292,7 +293,9 @@ def _upsert_article(
         article.title_normalized_hash = title_hash
         article.cluster_key = title_hash
         article.content_hash = article_content_hash(title_hash, article.summary)
-        if article.published_at is None or to_utc(published_at) > to_utc(article.published_at):
+        if article.published_at is None or (
+            not published_at_is_fallback and to_utc(published_at) > to_utc(article.published_at)
+        ):
             article.published_at = published_at
 
     return article, created, matched_by_url
@@ -385,10 +388,10 @@ def _matches_detached_raw_row(
         else None
     )
     return (
-        row.raw_guid == prepared.raw_guid
+        (prepared.raw_guid is None or row.raw_guid == prepared.raw_guid)
         and row.raw_title == prepared.raw_title
         and row.raw_link == prepared.raw_link
-        and row_pub_date == prepared_pub_date
+        and (prepared_pub_date is None or row_pub_date == prepared_pub_date)
         and payload.get("summary") == raw_summary
         and payload.get("source") == entry_source_name
     )
@@ -685,6 +688,7 @@ def _process_single_entry(
                 title=prepared.title,
                 summary=summary,
                 published_at=prepared.published_at,
+                published_at_is_fallback=prepared.raw_pub_date is None,
                 source_name=source_name,
                 provider_name=provider_name,
                 allow_url_match_overwrite=prepared.is_exact_source_url,

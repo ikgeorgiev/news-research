@@ -147,11 +147,7 @@ async function upsertBackendSubscription({
   return payload
 }
 
-async function deleteBackendSubscription(endpoint: string): Promise<void> {
-  const manageToken = getStoredManageToken()
-  if (!manageToken) {
-    return
-  }
+async function deleteBackendSubscription(endpoint: string, manageToken: string): Promise<void> {
   const response = await fetch(buildApiUrl("/api/v1/push/subscription"), {
     method: "DELETE",
     headers: {
@@ -267,7 +263,18 @@ export async function disablePushNotifications(): Promise<void> {
   // backend delete fails. The caller can then show the failure and safely
   // resume scope synchronization instead of claiming push is off while the
   // server may still send notifications.
-  await deleteBackendSubscription(subscription.endpoint)
+  const manageToken = getStoredManageToken()
+  if (!manageToken) {
+    // Another tab can remove it between getSubscription and unsubscribe.
+    // Without a server delete, the browser must confirm delivery has stopped.
+    const removed = await subscription.unsubscribe().catch(() => false)
+    if (!removed && await registration.pushManager.getSubscription()) {
+      throw new Error("Browser could not disable push notifications")
+    }
+    setDisableCleanupPending(false)
+    return
+  }
+  await deleteBackendSubscription(subscription.endpoint, manageToken)
   try {
     const unsubscribed = await subscription.unsubscribe()
     setDisableCleanupPending(!unsubscribed)

@@ -170,6 +170,37 @@ describe("push notifications", () => {
     expect(localStorage.getItem("pushManageToken")).toBe("manage-token")
   })
 
+  it.each(["false", "rejection"])("keeps push active when tokenless browser unsubscribe returns %s", async outcome => {
+    installNotificationPermission("granted")
+    installPushSupport()
+    const subscription = createSubscription()
+    if (outcome === "false") subscription.unsubscribe.mockResolvedValue(false)
+    else subscription.unsubscribe.mockRejectedValue(new Error("browser cleanup failed"))
+    installServiceWorkerRegistration(createRegistration(subscription))
+    vi.stubGlobal("fetch", vi.fn())
+
+    await expect(disablePushNotifications()).rejects.toThrow()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(localStorage.getItem("pushDisableCleanupPending")).toBeNull()
+    await expect(getPushStatus()).resolves.toEqual({ supported: true, subscribed: true })
+  })
+
+  it.each(["false", "rejection"])("recognizes removal in another tab after tokenless unsubscribe returns %s", async outcome => {
+    installNotificationPermission("granted")
+    installPushSupport()
+    const subscription = createSubscription()
+    if (outcome === "false") subscription.unsubscribe.mockResolvedValue(false)
+    else subscription.unsubscribe.mockRejectedValue(new Error("browser cleanup failed"))
+    const registration = createRegistration(null)
+    registration.pushManager.getSubscription.mockResolvedValueOnce(subscription)
+    installServiceWorkerRegistration(registration)
+    vi.stubGlobal("fetch", vi.fn())
+
+    await expect(disablePushNotifications()).resolves.toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(getPushStatus()).resolves.toEqual({ supported: true, subscribed: false })
+  })
+
   it("finishes disabling after backend deletion even if local cleanup fails", async () => {
     installNotificationPermission("granted")
     installPushSupport()

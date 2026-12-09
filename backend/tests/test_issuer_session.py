@@ -129,7 +129,10 @@ def test_window_rechecked_before_request_without_database_writes(db_session, run
 
 def test_new_entry_after_baseline_reaches_normal_ingestion(db_session, runtime, monkeypatch):
     run, clock, fetch, _, _ = runtime
+    article_page = Mock(return_value='<article><p>Existing fund release.</p></article>')
+    monkeypatch.setattr("app.ticker_extraction._fetch_source_page_html", article_page)
     run(); clock[0] += timedelta(minutes=2)
+    article_page.assert_not_called()
     body=BODY.replace(b'08:01:00',b'08:03:00')
     fetch.side_effect=lambda *args:httpx.Response(200,request=httpx.Request('GET',URL),content=body)
     process = Mock(wraps=article_ingest._process_single_entry)
@@ -137,5 +140,9 @@ def test_new_entry_after_baseline_reaches_normal_ingestion(db_session, runtime, 
     # The new row reaches ordinary classification; it has no validated fund.
     result=run()
     assert result['status']=='success' and result['items_inserted']==0
+    assert result['error'] is None
     process.assert_called_once()
+    article_page.assert_called_once()
     assert process.call_args.kwargs['prepared'].raw_pub_date == ENROLL + timedelta(minutes=3)
+    raw = db_session.scalars(select(RawFeedItem)).one()
+    assert raw.raw_guid == '3400000' and raw.article_id is None

@@ -2,16 +2,14 @@ from datetime import timedelta
 import os
 import threading
 from types import SimpleNamespace
-from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import create_engine, delete, event, func, select, text
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import article_enrichment as coverage, article_ingest
-from app.database import Base
 from app.models import Article, ArticleEnrichment, ArticleTicker, RawFeedItem, Source, Ticker
 from app.ticker_context import load_ticker_context
 from tests.helpers import build_sqlite_session_factory, call_ingest, seed_source, seed_ticker
@@ -23,19 +21,13 @@ FEED = "https://www.prnewswire.com/rss/mutual-funds.rss"
 
 
 @pytest.fixture()
-def case(scratch_dir, monkeypatch):
-    url = os.getenv("DATABASE_URL", "")
-    schema = "coverage_test_" + uuid4().hex
-    if url.startswith("postgresql+psycopg://"):
-        admin = create_engine(url)
-        with admin.begin() as conn:
-            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
-        engine = create_engine(url, connect_args={"options": f"-c search_path={schema} -c statement_timeout=5000"})
-        Base.metadata.create_all(engine)
+def case(scratch_dir, monkeypatch, request):
+    if os.getenv("CEF_DISPOSABLE_TEST_URL"):
+        engine = request.getfixturevalue("disposable_postgres_engine")
         factory = sessionmaker(bind=engine, autoflush=False)
     else:
-        admin = None
         engine, factory = build_sqlite_session_factory(scratch_dir / "coverage.db")
+        request.addfinalizer(engine.dispose)
     with factory() as db:
         source = seed_source(db, code="prnewswire", name="PR Newswire")
         seed_ticker(db, symbol="AWF", fund_name="AllianceBernstein Global High Income", sponsor="AllianceBernstein")
@@ -66,15 +58,8 @@ def case(scratch_dir, monkeypatch):
                                known_symbols=ctx.known_symbols, symbol_to_id=ctx.symbol_to_id,
                                symbol_keywords=ctx.symbol_keywords, **kwargs)
 
-    try:
-        yield SimpleNamespace(factory=factory, engine=engine, entries=entries,
-                              source_id=source_id, notifications=notifications, ingest=ingest)
-    finally:
-        engine.dispose()
-        if admin is not None:
-            with admin.begin() as conn:
-                conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-            admin.dispose()
+    return SimpleNamespace(factory=factory, engine=engine, entries=entries,
+                           source_id=source_id, notifications=notifications, ingest=ingest)
 
 
 def symbols(case):

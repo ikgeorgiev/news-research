@@ -61,6 +61,20 @@ test('leaving news pages closes only this capture; login is never observed',asyn
   const e=env();await e.connect();e.listeners.commit({frameId:0,tabId:7,url:origin+'/login'});await tick();
   assert.equal(e.storage.pairing,undefined);assert.equal(e.storage.captureState.reason,'left_news_page');
 });
+test('receiver hold ends Newsfilter capture even when the last update was fresh', async () => {
+  const e = env(async (url, options) => {
+    if (url.endsWith('/status')) return {ok:true, json:async () => ({status:'held', native_status:'fresh'})};
+    assert.ok(url.endsWith('/stop'));
+    assert.deepEqual(JSON.parse(options.body), {reason:'receiver_error'});
+    return {ok:true, json:async () => ({status:'stopping'})};
+  });
+  await e.connect();
+  await vm.runInContext('monitor.check()', e.c);
+  assert.equal(e.storage.pairing, undefined);
+  assert.equal(e.storage.captureState.reason, 'held');
+  assert.equal(e.storage.captureState.receiverStopped, true);
+  assert.equal(e.requests.length, 2);
+});
 test('refusal or local error stops without retry',async()=>{
   for(const mode of ['refusal','disconnect']){const e=env(async()=>{if(mode==='disconnect')throw new Error('down');return {ok:true,status:200,json:async()=>({status:'native_error'})};});
     await e.connect();await e.capture();assert.equal(e.storage.pairing,undefined);assert.equal(e.requests.length,1);}

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 import httpx
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
@@ -22,19 +22,15 @@ from tests.test_ingest_concurrency import _configure_yahoo_race_io
 from tests.test_article_enrichment import case
 
 
-DATABASE_URL = os.getenv("DATABASE_URL")
 pytestmark = pytest.mark.skipif(
-    not DATABASE_URL or not DATABASE_URL.startswith("postgresql+psycopg://"),
+    not os.getenv("CEF_DISPOSABLE_TEST_URL"),
     reason="Postgres-only transaction and advisory-lock coverage",
 )
 
 
 @pytest.fixture()
-def ingestion_case():
-    engine = create_engine(
-        DATABASE_URL, connect_args={"options": "-c statement_timeout=8000"}
-    )
-    factory = sessionmaker(bind=engine, autoflush=False)
+def ingestion_case(disposable_postgres_engine):
+    factory = sessionmaker(bind=disposable_postgres_engine, autoflush=False)
     token = uuid4().hex[:12]
     with factory() as db:
         source = seed_source(db, code=f"ci-latency-{token}")
@@ -52,11 +48,8 @@ def ingestion_case():
         }
         for index in range(2)
     ]
-    try:
-        overrides = {"known_symbols": {"UTF"}, "symbol_to_id": {"UTF": ticker_id}}
-        yield factory, source_id, overrides, entries
-    finally:
-        engine.dispose()
+    overrides = {"known_symbols": {"UTF"}, "symbol_to_id": {"UTF": ticker_id}}
+    return factory, source_id, overrides, entries
 
 
 def _raw_count(factory, source_id):

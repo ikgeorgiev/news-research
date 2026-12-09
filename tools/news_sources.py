@@ -279,6 +279,8 @@ def load_capture(manifest_path):
         raise ValueError('Explicit receipt kind required')
     if m.get('classification') not in {'baseline', 'new', 'historical', 'unknown_history'}:
         raise ValueError('Explicit new/history classification required')
+    if 'synthetic_fixture' in m and not isinstance(m['synthetic_fixture'], bool):
+        raise ValueError('synthetic_fixture must be a boolean')
     received = timestamp(m.get('received_at'))
     if not received:
         raise ValueError('Explicit timezone required for receipt/capture')
@@ -384,7 +386,13 @@ def report(path, cases_path):
             raise ValueError('Invalid reviewed case')
         if type(case.get('article_id')) is not int or case['article_id'] <= 0:
             raise ValueError('Reviewed cases require positive integer article IDs')
-        key = case.get('wire_identity') or wire_identity(case.get('canonical_url'))
+        declared = case.get('wire_identity')
+        original = wire_identity(wire_url(case.get('canonical_url')))
+        if declared is not None and not isinstance(declared, str):
+            raise ValueError(f"Invalid wire identity for article {case['article_id']}")
+        if declared and original and declared != original and original != 'prn:' + declared:
+            raise ValueError(f"Conflicting wire identity and canonical URL for article {case['article_id']}")
+        key = original or declared
         if key:
             by_wire.setdefault(key, []).append(case)
         if label(case.get('title')):
@@ -420,7 +428,7 @@ def report(path, cases_path):
                 entry = dict(route=route, capture_id=capture_id, position=position,
                     received_or_captured_at=receipt, receipt_kind=m['receipt_kind'],
                     classification=m['classification'], clock_id=m.get('clock_id'),
-                    synthetic_fixture=m.get('synthetic_fixture') is True,
+                    synthetic_fixture=bool(m.get('synthetic_fixture')),
                     payload_sha256=m['payload_sha256'], match=match,
                     matching_article_ids=[c.get('article_id') for c in candidates],
                     source_record=row, independent_receipt_eligible=(
@@ -432,11 +440,12 @@ def report(path, cases_path):
         route_reports = {}
         for route in ROUTES:
             selected = [r for r in rows if r['route'] == route]
-            matched = {aid for r in selected if r['match'] == 'original_link_and_title_match' for aid in r['matching_article_ids']}
+            matched = {aid for r in selected if not r['synthetic_fixture']
+                       and r['match'] == 'original_link_and_title_match' for aid in r['matching_article_ids']}
             first = {}
             for row in selected:
                 key = (row['source_record']['wire_identity'] or row['source_record']['local_id'],
-                       row['clock_id'], row['receipt_kind'], row['classification'])
+                       row['clock_id'], row['receipt_kind'], row['classification'], row['synthetic_fixture'])
                 first.setdefault(key, row)
             route_reports[route] = dict(
                 captures=sum(r[1] == route for r in imported), observations=len(selected),
@@ -446,7 +455,8 @@ def report(path, cases_path):
                 unobserved_in_supplied_material=[c.get('article_id') for c in cases if c.get('article_id') not in matched],
                 eligible_independent_receipts=sum(r['independent_receipt_eligible'] for r in first.values()),
                 first_observations=[dict(local_or_wire_key=k[0], clock_id=k[1], receipt_kind=k[2],
-                    classification=k[3], observed_at=v['received_or_captured_at'], capture_id=v['capture_id'])
+                    classification=k[3], synthetic_fixture=k[4],
+                    observed_at=v['received_or_captured_at'], capture_id=v['capture_id'])
                     for k, v in first.items()])
         return dict(version=1, reviewed_cases=len(cases), captures=len(imported), observations=len(rows),
                     routes=route_reports, records=rows, limitations=LIMITATIONS,

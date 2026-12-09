@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 from datetime import datetime, timezone
 
 import httpx
@@ -7,6 +8,29 @@ import pytest
 
 from scripts import news_latency_probe
 from scripts.news_latency_probe import article_key, observe_items, parse_items, retry_delay, summary
+
+
+@pytest.mark.parametrize("interval", ["nan", "inf"])
+def test_nonfinite_interval_rejected_before_collection(monkeypatch, interval):
+    monkeypatch.setattr(sys, "argv", ["probe", "--interval-seconds", interval])
+    monkeypatch.setattr(news_latency_probe, "run_probe", lambda args: pytest.fail("Started collection"))
+    with pytest.raises(SystemExit) as exc:
+        news_latency_probe.main()
+    assert exc.value.code == 2
+
+
+def test_repeated_route_starts_one_collector(monkeypatch, scratch_dir):
+    calls = []
+
+    async def refused(client, url, headers):
+        calls.append(url)
+        return 403, {}, b""
+
+    monkeypatch.setattr(sys, "argv", ["probe", "--routes", "gnw-rss", "gnw-rss",
+                                     "--output", str(scratch_dir / "probe")])
+    monkeypatch.setattr(news_latency_probe, "fetch", refused)
+    news_latency_probe.main()
+    assert calls == [news_latency_probe.ROUTES["gnw-rss"]]
 
 
 def test_gnw_sitemap_and_rss_copies_match_without_merging_languages():

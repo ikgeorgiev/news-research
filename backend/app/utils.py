@@ -145,13 +145,17 @@ def canonicalize_url(url: str) -> str:
     if not url:
         return ""
 
-    parsed = urlparse(url.strip())
+    try:
+        parsed = urlparse(url.strip())
+        port = parsed.port
+    except ValueError:
+        return ""
     scheme = parsed.scheme.lower() or "https"
+    if scheme not in {"http", "https"} or not parsed.hostname:
+        return ""
     netloc = parsed.netloc.lower()
-    if netloc.endswith(":80"):
-        netloc = netloc[:-3]
-    if netloc.endswith(":443"):
-        netloc = netloc[:-4]
+    if (scheme, port) in {("http", 80), ("https", 443)}:
+        netloc = netloc.rsplit(":", 1)[0]
 
     query_items = []
     for key, value in parse_qsl(parsed.query, keep_blank_values=False):

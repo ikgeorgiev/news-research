@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import sqlite3
@@ -197,7 +198,7 @@ def test_existing_store_preserves_controls_and_records_actual_request_url(tmp_pa
     store.finish('pressreleasefeed',101,429,{'retry-after':'900'},b'',[])
     controls=[tuple(r) for r in store.db.execute('SELECT * FROM control')]
     store.close()
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute('ALTER TABLE response DROP COLUMN url')
     store=DiscoveryStore(path)
     try:

@@ -13,6 +13,7 @@ from email.utils import parsedate_to_datetime
 import hashlib
 from html import unescape
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -294,7 +295,7 @@ async def run_probe(args: argparse.Namespace) -> None:
             timeout=10, follow_redirects=True, http2=True,
             headers={"User-Agent": "CEFNewsLatencyResearch/0.1", "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, application/json"},
         ) as client:
-            await asyncio.gather(*(collect(name, client) for name in args.routes))
+            await asyncio.gather(*(collect(name, client) for name in states))
         status = "completed"
     finally:
         save_state(status)
@@ -308,8 +309,10 @@ def main() -> None:
     parser.add_argument("--routes", nargs="+", choices=list(ROUTES), default=DEFAULT_ROUTES)
     parser.add_argument("--output", default=str(Path(__file__).resolve().parents[2] / ".tmp" / f"latency-probe-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"))
     args = parser.parse_args()
-    if not 0 < args.duration_minutes <= 780 or args.interval_seconds < 10:
-        parser.error("Duration must be 0–780 minutes; interval must be at least 10 seconds")
+    if not 0 < args.duration_minutes <= 780:
+        parser.error("Duration must be greater than zero and at most 780 minutes")
+    if not math.isfinite(args.interval_seconds) or args.interval_seconds < 10:
+        parser.error("Interval must be finite and at least 10 seconds")
     asyncio.run(run_probe(args))
 
 

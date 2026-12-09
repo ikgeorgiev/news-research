@@ -144,6 +144,22 @@ class IntakeTests(unittest.TestCase):
         N.ingest(self.store, self.capture(rss(title='Wrong title')))
         self.assertEqual(N.report(self.store, self.cases)['records'][0]['match'], 'conflicting_title_for_original_link')
 
+    def test_conflicting_reviewed_original_url_cannot_verify_a_case(self):
+        data = json.loads(self.cases.read_text())
+        data['cases'][0]['canonical_url'] = WIRE.replace('3400000', '3400001')
+        self.cases.write_text(json.dumps(data))
+        N.ingest(self.store, self.capture())
+        with self.assertRaisesRegex(ValueError, 'article 1'):
+            N.report(self.store, self.cases)
+
+    def test_legacy_prn_number_with_matching_original_url_is_verified(self):
+        original = 'https://www.prnewswire.com/news-releases/example-302926053.html'
+        data = json.loads(self.cases.read_text())
+        data['cases'][0].update(wire_identity='302926053', canonical_url=original)
+        self.cases.write_text(json.dumps(data))
+        N.ingest(self.store, self.capture(rss(link=original)))
+        self.assertEqual(N.report(self.store, self.cases)['records'][0]['match'], 'original_link_and_title_match')
+
     def test_ambiguous_reviewed_case_does_not_pass(self):
         data = json.loads(self.cases.read_text()); data['cases'].append(dict(data['cases'][0], article_id=2))
         self.cases.write_text(json.dumps(data))
@@ -255,11 +271,28 @@ class IntakeTests(unittest.TestCase):
         self.assertFalse(N.report(self.store, self.cases)['records'][0]['independent_receipt_eligible'])
 
     def test_synthetic_receipt_never_eligible(self):
+        with self.assertRaisesRegex(ValueError, 'synthetic_fixture'):
+            N.load_capture(self.capture(synthetic_fixture='false'))
         N.ingest(self.store, self.capture(receipt_kind='network_response', classification='new',
             clock_id='pc', request_started_at='2026-11-09T14:00:19Z', synthetic_fixture=True))
-        row=N.report(self.store, self.cases)['records'][0]
+        report = N.report(self.store, self.cases)
+        row = report['records'][0]
         self.assertFalse(row['independent_receipt_eligible'])
         self.assertTrue(row['synthetic_fixture'])
+        route = report['routes']['guggenheim-gnw']
+        self.assertEqual(route['verified_link_title_case_count'], 0)
+        self.assertEqual(route['unobserved_in_supplied_material'], [1])
+
+    def test_synthetic_receipt_does_not_replace_first_real_receipt(self):
+        manifest = dict(receipt_kind='network_response', classification='new', clock_id='pc',
+                        request_started_at='2026-11-09T14:00:19Z')
+        N.ingest(self.store, self.capture(**manifest, synthetic_fixture=True))
+        N.ingest(self.store, self.capture(**manifest, received_at='2026-11-09T14:00:21Z'))
+        route = N.report(self.store, self.cases)['routes']['guggenheim-gnw']
+        self.assertEqual(route['eligible_independent_receipts'], 1)
+        self.assertEqual(route['verified_link_title_case_count'], 1)
+        real = [r for r in route['first_observations'] if not r['synthetic_fixture']]
+        self.assertEqual([r['observed_at'] for r in real], ['2026-11-09T14:00:21+00:00'])
 
     def test_conflicting_yahoo_original_links_held(self):
         data=yahoo()

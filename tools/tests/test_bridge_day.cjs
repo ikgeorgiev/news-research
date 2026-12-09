@@ -34,7 +34,7 @@ test('shared policy and monitor shipped identically in both extensions',()=>{
 });
 test('status alarm only calls loopback and never starts or refreshes a source',async()=>{
   const calls=[],badges=[],stops=[],storage={pairing:{active:true,token:'token',end:Date.now()+600000,captureId:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'}};
-  const c={Date,AbortSignal,chrome:{storage:{session:{get:async()=>storage,set:async x=>Object.assign(storage,x)}},action:{setBadgeText:async v=>badges.push(v.text),setBadgeBackgroundColor:async()=>{}},alarms:{onAlarm:{addListener:()=>{}},get:async()=>({}),create:async()=>{},clear:async()=>{}}},fetch:async(url,opts)=>{calls.push({url,opts});return {ok:true,json:async()=>({native_status:'stale'})};}};
+  const c={Date,AbortSignal,chrome:{storage:{session:{get:async()=>storage,set:async x=>Object.assign(storage,x)}},action:{setBadgeText:async v=>badges.push(v.text),setBadgeBackgroundColor:async()=>{}},alarms:{onAlarm:{addListener:()=>{}},get:async()=>({}),create:async()=>{},clear:async()=>{}}},fetch:async(url,opts)=>{calls.push({url,opts});return {ok:true,json:async()=>({status:'ok',native_status:'stale'})};}};
   vm.createContext(c);vm.runInContext(monitor,c);
   const m=c.CefBridgeMonitor.install('http://127.0.0.1:8767/newsfilter',async reason=>stops.push(reason));
   await m.check();assert.equal(calls.length,1);assert.equal(calls[0].url,'http://127.0.0.1:8767/status');assert.equal(badges.at(-1),'GAP');assert.deepEqual(stops,[]);

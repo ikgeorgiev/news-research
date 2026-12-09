@@ -417,22 +417,27 @@ def _persist_raw_feed_item(
         if row is None:
             raise RuntimeError("raw feed item upsert failed to resolve target row")
 
-    existing_alt: list[str] = list(
-        (row.raw_payload_json or {}).get("_alt_feed_urls") or []
-    )
+    existing_payload = row.raw_payload_json or {}
+    existing_alt: list[str] = list(existing_payload.get("_alt_feed_urls") or [])
     if row.feed_url and row.feed_url != feed_url:
         if row.feed_url not in existing_alt:
             existing_alt.append(row.feed_url)
     if existing_alt:
         payload["_alt_feed_urls"] = sorted(set(existing_alt))
+    if prepared.raw_pub_date is None and existing_payload.get("published"):
+        payload["published"] = existing_payload["published"]
 
     if article is not None or row.article_id is None:
         row.article_id = article.id if article is not None else None
     row.feed_url = feed_url
-    row.raw_guid = prepared.raw_guid
+    if prepared.raw_guid is not None:
+        row.raw_guid = prepared.raw_guid
     row.raw_title = prepared.raw_title
     row.raw_link = prepared.raw_link
-    row.raw_pub_date = prepared.raw_pub_date
+    # Legacy guidless rows can contain the poll time without any publisher
+    # timestamp in the payload. An undated replay clears that synthetic key.
+    if prepared.raw_pub_date is not None or (row.raw_guid is None and not payload["published"]):
+        row.raw_pub_date = prepared.raw_pub_date
     row.raw_payload_json = to_json_safe(payload)
     row.fetched_at = datetime.now(timezone.utc)
 

@@ -7,6 +7,13 @@ def test_canonicalize_url_removes_tracking_params():
     assert canonicalize_url(url) == "https://finance.yahoo.com/news/example?id=7"
 
 
+def test_canonicalize_url_only_removes_scheme_default_port():
+    assert canonicalize_url("https://example.com:443/a") == "https://example.com/a"
+    assert canonicalize_url("http://example.com:80/a") == "http://example.com/a"
+    assert canonicalize_url("http://example.com:443/a") == "http://example.com:443/a"
+    assert canonicalize_url("https://example.com:80/a") == "https://example.com:80/a"
+
+
 def test_normalize_title_reduces_noise():
     assert normalize_title("  Hello,   World!  ") == "hello world"
 

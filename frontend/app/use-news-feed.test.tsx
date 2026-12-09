@@ -403,6 +403,51 @@ describe("useNewsFeed auto refresh", () => {
     expect(result.current.nextCursor).toBe("original-tail")
   })
 
+  it.each(["top", "scrolled"])("reconciles an overlapping watchlist page in server order while %s", async position => {
+    const baseline = await mockedApi.fetchNews.getMockImplementation()!({})
+    const articles = (...times: number[]) => times.map(time => ({
+      ...baseline.items[0], id: 100 - time, published_at: `2026-07-29T12:00:00.00000${time}Z`, tickers: ["UTF"],
+    }))
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: articles(7, 6, 4, 3), next_cursor: "older" })
+    const { result } = renderHook(() => useNewsFeed({
+      activeWatchlistId: "utf", ticker: "UTF", provider: "", searchQuery: "",
+    }))
+    await waitFor(() => expect(result.current.nextCursor).toBe("older"))
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: articles(2, 1), next_cursor: null })
+    await act(async () => { await result.current.loadMore() })
+    result.current.feedContainerRef.current = {
+      scrollTop: position === "scrolled" ? 200 : 0, scrollTo: vi.fn(),
+    } as unknown as HTMLElement
+
+    // The story at time 6 no longer matches. The delayed story at 5 belongs below 7.
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: articles(8, 7, 5, 4), next_cursor: "after-4" })
+    await act(async () => { result.current.triggerRefresh("auto") })
+    if (position === "scrolled") {
+      expect(result.current.pendingNewItems).toEqual(articles(8))
+      expect(result.current.items).toEqual(articles(7, 5, 4, 3, 2, 1))
+      act(() => result.current.loadPendingArticles())
+    }
+    expect(result.current.items).toEqual(articles(8, 7, 5, 4, 3, 2, 1))
+    expect(result.current.nextCursor).toBeNull()
+  })
+
+  it("enables pagination when older articles arrive after the initial complete page", async () => {
+    const baseline = await mockedApi.fetchNews.getMockImplementation()!({})
+    const items = Array.from({ length: 40 }, (_, index) => ({ ...baseline.items[0], id: 41 - index }))
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items })
+    const { result } = renderHook(() => useNewsFeed({
+      activeWatchlistId: "all", ticker: "", provider: "", searchQuery: "",
+    }))
+    await waitFor(() => expect(result.current.items).toHaveLength(40))
+    result.current.feedContainerRef.current = { scrollTop: 200 } as HTMLElement
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items, next_cursor: "new-older-page" })
+    await act(async () => result.current.triggerRefresh("auto"))
+    expect(result.current.nextCursor).toBe("new-older-page")
+    await act(async () => { await result.current.loadMore() })
+    expect(result.current.items).toEqual([...items, ...baseline.items])
+    expect(result.current.nextCursor).toBeNull()
+  })
+
   it.each(["top", "scrolled"])("can page through a disjoint snapshot after a long outage while %s", async (position) => {
     const baseline = await mockedApi.fetchNews.getMockImplementation()!({})
     const page = (latest: number) => Array.from({ length: 40 }, (_, index) => ({ ...baseline.items[0], id: latest - index }))
@@ -458,6 +503,34 @@ describe("useNewsFeed auto refresh", () => {
     expect(result.current.pendingNewItems).toHaveLength(0)
     expect(result.current.items.map(item => item.id)).toEqual(Array.from({ length: 140 }, (_, index) => 140 - index))
     expect(result.current.nextCursor).toBeNull()
+  })
+
+  it.each(["top", "scrolled"])("can page across a gap when the sole shared article was republished while %s", async position => {
+    const baseline = await mockedApi.fetchNews.getMockImplementation()!({})
+    const original = Array.from({ length: 40 }, (_, i) => ({ ...baseline.items[0], id: 80 - i }))
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: original, next_cursor: "old-page" })
+    const { result } = renderHook(() => useNewsFeed({
+      activeWatchlistId: "all", ticker: "", provider: "", searchQuery: "",
+    }))
+    await waitFor(() => expect(result.current.nextCursor).toBe("old-page"))
+    await act(async () => { await result.current.loadMore() })
+    result.current.feedContainerRef.current = {
+      scrollTop: position === "scrolled" ? 200 : 0, scrollTo: vi.fn(),
+    } as unknown as HTMLElement
+    const newHead = [
+      ...Array.from({ length: 39 }, (_, i) => ({
+        ...baseline.items[0], id: 200 - i, published_at: "2026-07-29T12:02:00Z",
+      })),
+      { ...original[0], published_at: "2026-07-29T12:01:00Z" },
+    ]
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: newHead, next_cursor: "after-republication" })
+    await act(async () => result.current.triggerRefresh("auto"))
+    if (position === "scrolled") act(() => result.current.loadPendingArticles())
+    expect(result.current.nextCursor).toBe("after-republication")
+    const missed = { ...baseline.items[0], id: 81, published_at: "2026-07-29T12:00:30Z" }
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: [missed, ...original.slice(1)], next_cursor: "older" })
+    await act(async () => { await result.current.loadMore() })
+    expect(result.current.items).toEqual([...newHead, missed, ...original.slice(1)])
   })
 
   it.each(["head first", "older page first"])("keeps both pages when a live refresh overlaps Load More (%s)", async (order) => {

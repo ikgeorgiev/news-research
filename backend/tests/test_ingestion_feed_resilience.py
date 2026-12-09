@@ -45,6 +45,50 @@ def test_ingest_feed_dedupes_raw_feed_rows(db_session, stub_feed_io):
     assert len(raw_rows) == 1
 
 
+def test_ingest_feed_keeps_valid_entries_after_a_malformed_link(db_session, stub_feed_io):
+    source = seed_source(db_session)
+    story = "https://example.com/valid-story"
+    stub_feed_io([
+        {"title": "Missing bracket", "link": "https://[invalid"},
+        {"title": "Missing host", "link": "/relative-story"},
+        {"title": "Valid story", "link": story},
+    ])
+
+    result = call_ingest(db_session, source, "https://example.com/feed.xml")
+
+    assert result["status"] == "success"
+    assert result["items_seen"] == 3
+    assert db_session.scalars(select(RawFeedItem.raw_link)).all() == [story]
+
+
+def test_undated_refresh_keeps_the_existing_publication_time(db_session, stub_feed_io):
+    source = seed_source(db_session)
+    published = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    article = seed_article(db_session, slug="undated-refresh", published_at=published)
+    stub_feed_io([{"title": "Corrected headline", "link": article.canonical_url}])
+
+    result = call_ingest(db_session, source, "https://example.com/feed.xml")
+
+    db_session.refresh(article)
+    assert result["status"] == "success"
+    assert article.title == "Corrected headline"
+    assert article.published_at.replace(tzinfo=timezone.utc) == published
+
+
+def test_sparse_copies_preserve_raw_identifiers(db_session, stub_feed_io):
+    source = seed_source(db_session)
+    feed_url = "https://example.com/feed.xml"
+    published = "2026-01-03T00:00:00Z"
+    entry = {"title": "Unmapped story", "link": "https://example.com/unmapped"}
+    for metadata in [{"id": "story-id", "published": published}, {"published": published}, {"id": "story-id"}]:
+        stub_feed_io([{**entry, **metadata}])
+        result = call_ingest(db_session, source, feed_url, persistence_policy_override="validated_mapping_required")
+        assert result["status"] == "success"
+        row = db_session.scalars(select(RawFeedItem)).one()
+        assert row.raw_guid == "story-id"
+        assert row.raw_pub_date.replace(tzinfo=timezone.utc) == parse_datetime(published)
+
+
 def test_ingest_feed_dedupes_undated_guidless_raw_rows(db_session, stub_feed_io):
     db = db_session
     source = seed_source(db)
