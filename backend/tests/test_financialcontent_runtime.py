@@ -273,7 +273,7 @@ def test_transport_byte_and_wall_limits(monkeypatch):
     asyncio.run(run())
 
 
-def test_archive_failure_does_not_replay_delivery(store, tmp_path, monkeypatch):
+def test_archive_failure_does_not_replay_delivery(store, monkeypatch):
     now = datetime.now(timezone.utc)
     item = candidate(store, now.timestamp())
     entry = {'id':'bw:123456:en', 'published':now.isoformat()}
@@ -284,7 +284,7 @@ def test_archive_failure_does_not_replay_delivery(store, tmp_path, monkeypatch):
     def fail(*a):
         raise OSError('disk full')
     monkeypatch.setattr(runtime, 'write_reader_archive', fail)
-    worker = runtime.FinancialContentWorker(SimpleNamespace(article_body_archive_dir=str(tmp_path)), None)
+    worker = runtime.FinancialContentWorker(SimpleNamespace(), None)
     worker.store = store
     asyncio.run(worker.process_body(None, item))
     assert calls == [1] and row(store)['status'] == 'done'

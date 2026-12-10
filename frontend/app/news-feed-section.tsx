@@ -59,9 +59,9 @@ export function NewsFeedSection({
         </button>
       )}
       {!loading && items.length === 0 && (
-        <div style={{ padding: "3rem 1.5rem", textAlign: "center", color: "var(--text-secondary)" }}>
-          <p style={{ fontSize: "1.1rem", marginBottom: "0.5rem" }}>No news found</p>
-          <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>
+        <div className="feed-empty-state">
+          <p className="feed-empty-title">No news found</p>
+          <p className="feed-empty-subtitle">
             Try adjusting your filters or switching watchlists.
           </p>
         </div>

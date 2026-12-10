@@ -29,7 +29,7 @@ jobs:
         run: pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Lint backend code
-        run: ruff check app scripts
+        run: ruff check app scripts tests
 
       - name: Run backend tests
         run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=78

@@ -3,11 +3,11 @@
 No HTTP is performed here. Publisher identity, title and publication metadata
 must match the committed article. The first saved document remains immutable.
 """
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 import re
 from typing import Any
 import unicodedata
@@ -15,10 +15,12 @@ from urllib.parse import urlsplit
 
 from lxml import html
 from lxml.etree import ParserError, XMLSyntaxError
+from sqlalchemy.orm import Session
 
 from app.financialcontent.structured_body import (
     DROP, MAX_ARCHIVE_BYTES, build_reader_document, save_reader_document, text_of,
 )
+from app.models import ArticleBody
 from app.release_matching import release_identity
 
 PREFIX = {'businesswire': 'bw', 'globenewswire': 'gnw', 'prnewswire': 'prn'}
@@ -95,9 +97,14 @@ def build_publisher_document(html_text, *, source_code, page_url, article_url, t
     return document
 
 
-def save_publisher_archive(directory, article_id, html_text, **metadata):
+def save_publisher_archive(
+    db_or_factory: Session | Callable[[], Session],
+    article_id: int,
+    html_text: str,
+    **metadata: Any,
+) -> str:
     document = build_publisher_document(html_text, **metadata)
-    return save_reader_document(directory, article_id, document)
+    return save_reader_document(db_or_factory, article_id, document)
 
 
 WIRE_KEY_PATTERN = re.compile(r"^(?:(?:bw|gnw):\d+:[a-z]{2}|prn:\d+)$")
@@ -198,13 +205,14 @@ def validate_reader_document(value: object, article_id: int) -> dict[str, Any]:
     return value
 
 
-def load_reader_archive(directory: str | Path, article_id: int) -> dict[str, Any]:
-    """Load and validate a locally archived reader document without any network access."""
+def load_reader_archive(db: Session, article_id: int) -> dict[str, Any] | None:
+    """Load and validate an archived reader document from the database without network access."""
     if type(article_id) is not int or article_id <= 0 or article_id > 9_999_999_999:
         raise ValueError("Invalid article ID")
-    target = Path(directory) / f"{article_id}.json"
-    with target.open("rb") as stream:
-        raw = stream.read(MAX_ARCHIVE_BYTES + 1)
+    row = db.get(ArticleBody, article_id)
+    if row is None:
+        return None
+    raw = row.body_json.encode("utf-8")
     if len(raw) > MAX_ARCHIVE_BYTES:
         raise ReaderArchiveInvalidError("Archive exceeds maximum byte limit")
     try:

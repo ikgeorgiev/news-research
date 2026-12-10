@@ -542,7 +542,7 @@ def ingest_feed(
     postcommit_enrichment_enabled: bool = True,
     issuer_feed_start: datetime | None = None,
     issuer_baseline_required: bool = False,
-    reader_archive_directory: str | None = None,
+    archive_reader_bodies: bool = False,
     fetch_max_attempts: int = 3,
     fetch_backoff_seconds: float = 1.0,
     fetch_backoff_jitter_seconds: float = 0.3,
@@ -717,7 +717,7 @@ def ingest_feed(
                         effective_page_config = None
                 try:
                     processing_started = time.perf_counter()
-                    with capture_page_body(enabled=reader_archive_directory is not None):
+                    with capture_page_body(enabled=archive_reader_bodies):
                         entry_result = _process_single_entry(
                             db,
                             prepared=prepared,
@@ -811,10 +811,11 @@ def ingest_feed(
 
                 # Save only after the article transaction and its ordinary
                 # notification have completed. Archive failures never replay it.
-                if reader_archive_directory is not None and entry_result.reader_body:
+                if archive_reader_bodies and entry_result.reader_body:
                     try:
-                        reader_archive.save_publisher_archive(reader_archive_directory, **entry_result.reader_body)
-                    except (ValueError, OSError, TypeError):
+                        reader_archive.save_publisher_archive(db, **entry_result.reader_body)
+                    except (ValueError, OSError, TypeError, SQLAlchemyError):
+                        db.rollback()
                         logger.warning(
                             "Reader archive unavailable article_id=%s",
                             entry_result.reader_body["article_id"],

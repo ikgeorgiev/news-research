@@ -12,6 +12,7 @@ from uuid import uuid4
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.article_maintenance import upsert_article_tickers
 from app.models import Article, ArticleEnrichment, ArticleTicker, Source
@@ -118,7 +119,7 @@ def _deliver_notification(factory, claim):
         return True
 
 
-def _finish(factory, claim, html, timings=None, page_outcome=None, *, archive_directory=None):
+def _finish(factory, claim, html, timings=None, page_outcome=None, *, archive_reader_bodies: bool = False):
     timings = timings if timings is not None else {}
     now = utc_now()
     with factory() as db:
@@ -190,20 +191,21 @@ def _finish(factory, claim, html, timings=None, page_outcome=None, *, archive_di
         db.commit()
         timings["commit_ms"] = round((time.perf_counter() - commit_started) * 1000, 3)
         timings["committed_at"] = utc_now().isoformat()
-    # No DB connection/row lock or network work is retained for disk formatting.
+    # No DB connection/row lock or network work is retained from the enrichment commit.
     # Failure cannot put a completed page/notification back in the request queue.
-    if archive_directory is not None:
+    if archive_reader_bodies:
         from app.reader_archive import save_publisher_archive
         try:
-            timings['reader_archive'] = save_publisher_archive(
-                archive_directory, claim.article_id, html, **archive_metadata)
-        except (ValueError, OSError, TypeError):
-            timings['reader_archive'] = 'unavailable'
-            logger.warning('Reader archive unavailable article_id=%s', claim.article_id, exc_info=True)
+            timings["reader_archive"] = save_publisher_archive(
+                factory, claim.article_id, html, **archive_metadata
+            )
+        except (ValueError, OSError, TypeError, SQLAlchemyError):
+            timings["reader_archive"] = "unavailable"
+            logger.warning("Reader archive unavailable article_id=%s", claim.article_id, exc_info=True)
     return final_status, changed
 
 
-def process_one(factory, *, timeout_seconds=4, archive_directory=None):
+def process_one(factory, *, timeout_seconds=4, archive_reader_bodies: bool = False):
     claim = claim_one(factory)
     if claim is None:
         return None
@@ -220,8 +222,14 @@ def process_one(factory, *, timeout_seconds=4, archive_directory=None):
         reset_page_outcome()
         html = _fetch_source_page_html(claim.page_url, timeout_seconds, config) if config else None
         page_ms = (time.perf_counter() - page_started) * 1000
-        status, changed = _finish(factory, claim, html, timings, page_outcome=get_page_outcome(),
-                                 archive_directory=archive_directory)
+        status, changed = _finish(
+            factory,
+            claim,
+            html,
+            timings,
+            page_outcome=get_page_outcome(),
+            archive_reader_bodies=archive_reader_bodies,
+        )
     notify_started = time.perf_counter()
     notified = _deliver_notification(factory, claim) if status == "notify" else None
     logger.info("article_enrichment_latency %s", json.dumps({
@@ -238,10 +246,10 @@ def process_one(factory, *, timeout_seconds=4, archive_directory=None):
 
 
 class ArticleEnrichmentWorker:
-    def __init__(self, factory, *, timeout_seconds=4, archive_directory=None):
+    def __init__(self, factory, *, timeout_seconds=4, archive_reader_bodies: bool = True):
         self.factory = factory
         self.timeout_seconds = min(timeout_seconds, 10)
-        self.archive_directory = archive_directory
+        self.archive_reader_bodies = archive_reader_bodies
         self._stop = threading.Event()
         self._thread = None
 
@@ -262,8 +270,15 @@ class ArticleEnrichmentWorker:
         while not self._stop.is_set():
             try:
                 for _ in range(BATCH_SIZE):
-                    if self._stop.is_set() or process_one(self.factory, timeout_seconds=self.timeout_seconds,
-                                                        archive_directory=self.archive_directory) is None:
+                    if (
+                        self._stop.is_set()
+                        or process_one(
+                            self.factory,
+                            timeout_seconds=self.timeout_seconds,
+                            archive_reader_bodies=self.archive_reader_bodies,
+                        )
+                        is None
+                    ):
                         break
             except Exception:
                 # Claimed work remains durable and becomes available after its lease.

@@ -8,3 +8,8 @@ ignore = [
     "E501",  # Line length enforced progressively, not as a hard CI failure
     "B008",  # FastAPI Depends(...) / Query(...) in endpoint defaults
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Imported pytest fixture `case` shadows parameter names by pytest convention.
+"**/test_postgres_ingestion_latency.py" = ["F811"]
+"**/test_publisher_reader.py" = ["F811"]

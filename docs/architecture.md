@@ -20,8 +20,8 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 
 ## Reader Archives
 
-- **Immutable local archives:** After an article transaction and notification commit, validated publisher HTML bodies are normalized into inert JSON blocks (paragraphs, headings, lists, tables) and written atomically to `data/article-bodies/<article_id>.json` (`ARTICLE_BODY_ARCHIVE_DIR`, max 1 MiB).
-- **Backend-served API:** The frontend never mounts or reads `data/article-bodies/` directly. The in-app reader fetches `GET /api/v1/news/{id}/body`, which validates the local archive's schema, article ID, wire key, and bounds without issuing any outbound publisher HTTP requests.
+- **Immutable database archives:** After an article transaction and notification commit, validated publisher HTML bodies are normalized into inert JSON blocks (paragraphs, headings, lists, tables) and persisted once in PostgreSQL (`article_bodies`, migration `20261210_0007`, max 1 MiB, `ON CONFLICT DO NOTHING`). Legacy on-disk exports in `data/article-bodies/` can be imported idempotently with `backend/scripts/import_article_bodies.py`.
+- **Backend-served API:** The in-app reader fetches `GET /api/v1/news/{id}/body`, which reads from `article_bodies` and validates the schema, article ID, wire key, and bounds without issuing any outbound publisher HTTP requests.
 
 ## Real-Time Delivery & Push Notifications
 
@@ -39,7 +39,7 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 ### FinancialContent (`SOURCE_ENABLE_FINANCIALCONTENT`)
 
 - Opt-in production republisher worker (`backend/app/financialcontent/`) backed by `data/financialcontent.sqlite` (`FINANCIALCONTENT_STATE_PATH`) during weekday 10:00–24:00 Kyiv hours.
-- Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines, validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `ARTICLE_BODY_ARCHIVE_DIR`.
+- Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines, validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `article_bodies`.
 
 ### Free Discovery (`SOURCE_ENABLE_FREE_DISCOVERY`)
 

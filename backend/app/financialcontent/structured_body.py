@@ -1,13 +1,21 @@
 """Retain readable structure as inert JSON, separately from ticker/body evidence."""
 
 from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import nullcontext
+from datetime import datetime, timezone
 import hashlib
 import json
-import os
-from pathlib import Path
 import re
-import tempfile
+from typing import Any
+
 from lxml import html
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
+
+from app.models import ArticleBody
 
 MAX_ARCHIVE_BYTES = 1024 * 1024
 DROP = {
@@ -172,7 +180,11 @@ def build_reader_document(content, entry):
     return doc
 
 
-def write_reader_archive(directory, article_id, entry):
+def write_reader_archive(
+    db_or_factory: Session | Callable[[], Session],
+    article_id: int,
+    entry: dict[str, Any],
+) -> str:
     """Called only after the existing original-ID/ticker/dedup commit succeeds."""
     doc = entry.get("_reader_document")
     if doc is None:
@@ -184,43 +196,63 @@ def write_reader_archive(directory, article_id, entry):
         or doc["source_url"] != entry["link"]
     ):
         raise ValueError("Reader identity mismatch")
-    return save_reader_document(directory, article_id, doc)
+    return save_reader_document(db_or_factory, article_id, doc)
 
 
-def save_reader_document(directory, article_id, document):
-    """Publish the complete document once, including when multiple sources race."""
+def save_reader_document(
+    db_or_factory: Session | Callable[[], Session],
+    article_id: int,
+    document: dict[str, Any],
+) -> str:
+    """Persist the complete document once in PostgreSQL/SQLite, even under concurrency."""
     if type(article_id) is not int or article_id <= 0:
         raise ValueError("Invalid article ID")
-    data = json.dumps(
-        {**document, "article_id": article_id}, ensure_ascii=False
-    ).encode("utf-8")
-    if len(data) > MAX_ARCHIVE_BYTES:
+    wire_key = document.get("wire_key")
+    if not isinstance(wire_key, str) or not wire_key or len(wire_key) > 64:
+        raise ValueError("Invalid reader wire key")
+    serialized = json.dumps({**document, "article_id": article_id}, ensure_ascii=False)
+    if len(serialized.encode("utf-8")) > MAX_ARCHIVE_BYTES:
         raise ValueError("Reader archive exceeds bound")
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    destination = directory / f"{article_id}.json"
-    stream = tempfile.NamedTemporaryFile(dir=directory, prefix=".reader-", delete=False)
-    try:
-        with stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
+
+    context = nullcontext(db_or_factory) if isinstance(db_or_factory, Session) else db_or_factory()
+    with context as db:
         try:
-            os.link(stream.name, destination)
-        except FileExistsError:
-            with destination.open("rb") as saved:
-                raw = saved.read(MAX_ARCHIVE_BYTES + 1)
-            if len(raw) > MAX_ARCHIVE_BYTES:
-                raise ValueError("Existing reader archive exceeds bound") from None
+            insert_fn = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+            stmt = (
+                insert_fn(ArticleBody)
+                .values(
+                    article_id=article_id,
+                    wire_key=wire_key,
+                    body_json=serialized,
+                    created_at=datetime.now(timezone.utc),
+                )
+                .on_conflict_do_nothing(index_elements=["article_id"])
+                .returning(ArticleBody.article_id)
+            )
+            inserted_id = db.scalar(stmt)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        if inserted_id is not None:
+            return "archived"
+
+        existing_row = db.get(ArticleBody, article_id)
+        if existing_row is None:
+            raise ValueError("Existing reader archive missing after conflict")
+        raw = existing_row.body_json.encode("utf-8")
+        if len(raw) > MAX_ARCHIVE_BYTES:
+            raise ValueError("Existing reader archive exceeds bound")
+        try:
             existing = json.loads(raw.decode("utf-8"))
-            if (
-                not isinstance(existing, dict)
-                or type(existing.get("article_id")) is not int
-                or existing["article_id"] != article_id
-                or existing.get("wire_key") != document["wire_key"]
-            ):
-                raise ValueError("Existing reader identity conflict") from None
-            return "already_archived"
-        return "archived"
-    finally:
-        Path(stream.name).unlink()
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Existing reader archive is not valid JSON") from exc
+        if (
+            not isinstance(existing, dict)
+            or type(existing.get("article_id")) is not int
+            or existing["article_id"] != article_id
+            or existing.get("wire_key") != wire_key
+            or existing_row.wire_key != wire_key
+        ):
+            raise ValueError("Existing reader identity conflict")
+        return "already_archived"

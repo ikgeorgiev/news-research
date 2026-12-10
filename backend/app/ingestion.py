@@ -134,7 +134,7 @@ def _run_feed_ingestion(
     ticker_context = load_ticker_context(db)
     max_workers = settings.ingestion_max_workers
     feed_ingest_kwargs = {
-        "reader_archive_directory": getattr(settings, "article_body_archive_dir", None),
+        "archive_reader_bodies": True,
         "postcommit_enrichment_enabled": getattr(settings, "postcommit_enrichment_enabled", True),
         "known_symbols": ticker_context.known_symbols,
         "symbol_to_id": ticker_context.symbol_to_id,

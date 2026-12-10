@@ -11,11 +11,12 @@ import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
-HERE = Path(__file__).resolve().parent
 from app import article_ingest, ticker_context
 from app.database import Base
 from app.models import Article, ArticleTicker, RawFeedItem, Source, Ticker
 from app.ticker_extraction import _extract_entry_tickers, _verified_ticker_hits
+
+HERE = Path(__file__).resolve().parent
 
 DATA = json.loads((HERE / 'fixture.json').read_text(encoding='utf-8'))
 FUND_NAMES = {row['symbol']: row['aliases'][0] for row in DATA['reviewed_names']}

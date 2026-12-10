@@ -101,7 +101,6 @@ class Settings(BaseSettings):
     free_discovery_state_path: str = str(Path(__file__).resolve().parents[2] / "data" / "free-discovery.sqlite")
     gnw_custom_feeds_path: str | None = None
     financialcontent_state_path: str = str(Path(__file__).resolve().parents[2] / "data" / "financialcontent.sqlite")
-    article_body_archive_dir: str = str(Path(__file__).resolve().parents[2] / "data" / "article-bodies")
 
     source_enable_yahoo: bool = True
     source_enable_prn: bool = True

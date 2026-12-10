@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
-from pathlib import Path
-from types import SimpleNamespace
 
 from fastapi.routing import APIRoute
 import pytest
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
+from app.models import Article, ArticleBody
 from app.routes import news as news_routes
 
 
@@ -22,12 +24,39 @@ VALID_BODY = {
 }
 
 
-def _configure_archive_dir(monkeypatch: pytest.MonkeyPatch, archive_dir: Path) -> None:
-    monkeypatch.setattr(
-        news_routes,
-        "get_settings",
-        lambda: SimpleNamespace(article_body_archive_dir=str(archive_dir)),
+def _seed_article_body(
+    db: Session,
+    article_id: int,
+    payload: str,
+    *,
+    wire_key: str = "bw:20261030641475:en",
+) -> None:
+    now = datetime(2026, 10, 30, 20, 30, tzinfo=timezone.utc)
+    if db.get(Article, article_id) is None:
+        db.add(
+            Article(
+                id=article_id,
+                canonical_url=f"https://example.com/article-{article_id}",
+                canonical_url_hash=f"url-hash-{article_id}",
+                title="BlackRock",
+                summary="Saved text.",
+                published_at=now,
+                source_name="Business Wire",
+                provider_name="Business Wire",
+                content_hash=f"content-hash-{article_id}",
+                title_normalized_hash=f"title-hash-{article_id}",
+                cluster_key=f"cluster-{article_id}",
+            )
+        )
+    db.add(
+        ArticleBody(
+            article_id=article_id,
+            wire_key=wire_key,
+            body_json=payload,
+            created_at=now,
+        )
     )
+    db.commit()
 
 
 def test_article_body_route_is_registered_as_public_get():
@@ -42,11 +71,10 @@ def test_article_body_route_is_registered_as_public_get():
     assert not route.dependencies
 
 
-def test_serves_validated_local_article_without_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    (tmp_path / "1634.json").write_text(json.dumps(VALID_BODY), encoding="utf-8")
-    _configure_archive_dir(monkeypatch, tmp_path)
+def test_serves_validated_local_article_without_network(db_session: Session):
+    _seed_article_body(db_session, 1634, json.dumps(VALID_BODY))
 
-    response = news_routes.get_news_article_body(1634)
+    response = news_routes.get_news_article_body(1634, db=db_session)
 
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, max-age=60"
@@ -54,19 +82,15 @@ def test_serves_validated_local_article_without_network(tmp_path: Path, monkeypa
 
 
 @pytest.mark.parametrize("article_id", [0, -1, 10_000_000_000])
-def test_rejects_out_of_range_article_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, article_id: int):
-    _configure_archive_dir(monkeypatch, tmp_path)
-
-    response = news_routes.get_news_article_body(article_id)
+def test_rejects_out_of_range_article_ids(db_session: Session, article_id: int):
+    response = news_routes.get_news_article_body(article_id, db=db_session)
 
     assert response.status_code == 400
     assert response.headers["cache-control"] == "no-store"
 
 
-def test_returns_404_when_archive_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    _configure_archive_dir(monkeypatch, tmp_path)
-
-    response = news_routes.get_news_article_body(1634)
+def test_returns_404_when_archive_is_missing(db_session: Session):
+    response = news_routes.get_news_article_body(1634, db=db_session)
 
     assert response.status_code == 404
     assert response.headers["cache-control"] == "no-store"
@@ -84,14 +108,27 @@ def test_returns_404_when_archive_is_missing(tmp_path: Path, monkeypatch: pytest
     ids=["wrong-id", "wrong-wire-key", "empty-blocks", "oversized", "broken-json"],
 )
 def test_rejects_corrupt_mismatched_or_oversized_archive(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
     payload: str,
 ):
-    (tmp_path / "1634.json").write_text(payload, encoding="utf-8")
-    _configure_archive_dir(monkeypatch, tmp_path)
+    _seed_article_body(db_session, 1634, payload)
 
-    response = news_routes.get_news_article_body(1634)
+    response = news_routes.get_news_article_body(1634, db=db_session)
 
     assert response.status_code == 422
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_returns_503_when_database_read_fails(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def fail_load(_db: Session, _article_id: int):
+        raise OperationalError("SELECT 1", {}, Exception("db down"))
+
+    monkeypatch.setattr(news_routes, "load_reader_archive", fail_load)
+
+    response = news_routes.get_news_article_body(1634, db=db_session)
+
+    assert response.status_code == 503
     assert response.headers["cache-control"] == "no-store"

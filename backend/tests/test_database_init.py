@@ -425,6 +425,7 @@ def test_alembic_upgrade_head_creates_expected_schema(scratch_dir: Path):
 
             assert sorted(inspector.get_table_names()) == [
                 "alembic_version",
+                "article_bodies",
                 "article_enrichment",
                 "article_tickers",
                 "articles",
@@ -657,6 +658,7 @@ def test_run_migrations_bootstraps_legacy_schema_before_stamping(
 
         assert set(inspector.get_table_names()) == {
             "alembic_version",
+            "article_bodies",
             "article_enrichment",
             "article_tickers",
             "articles",

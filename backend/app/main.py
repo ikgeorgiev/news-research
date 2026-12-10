@@ -85,8 +85,9 @@ async def lifespan(app: FastAPI):
 
         if settings.scheduler_enabled and settings.postcommit_enrichment_enabled:
             enrichment_worker = ArticleEnrichmentWorker(
-                session_factory, timeout_seconds=settings.ingest_source_page_timeout_seconds,
-                archive_directory=settings.article_body_archive_dir,
+                session_factory,
+                timeout_seconds=settings.ingest_source_page_timeout_seconds,
+                archive_reader_bodies=True,
             )
             cleanup.callback(enrichment_worker.stop)
             enrichment_worker.start()

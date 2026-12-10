@@ -19,7 +19,7 @@ from app.sources import POLICY_VALIDATED_MAPPING_REQUIRED
 from app.sources import SourcePageConfig
 from tests.helpers import call_ingest, run_concurrent_ingests, seed_source, seed_ticker
 from tests.test_ingest_concurrency import _configure_yahoo_race_io
-from tests.test_article_enrichment import case
+from tests.test_article_enrichment import case  # noqa: F401 - pytest fixture
 
 
 pytestmark = pytest.mark.skipif(

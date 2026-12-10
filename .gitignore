@@ -48,7 +48,7 @@ dev-*.sh
 **/.tmp/
 *.db
 
-# Generated, validated local article reader archives
+# Legacy local article reader JSON exports (imported via backend/scripts/import_article_bodies.py)
 data/article-bodies/
 
 # Local collector databases, journals and singleton locks

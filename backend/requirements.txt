@@ -6,7 +6,6 @@ psycopg[binary]==3.2.12
 pydantic-settings==2.11.0
 httpx[http2]==0.28.1
 feedparser==6.0.12
-APScheduler==3.11.1
 python-dateutil==2.9.0.post0
 prometheus-client==0.23.1
 pywebpush==2.3.0

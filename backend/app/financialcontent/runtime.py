@@ -351,7 +351,7 @@ class FinancialContentWorker:
             if result["article_id"]:
                 try:
                     archive_status = write_reader_archive(
-                        self.settings.article_body_archive_dir,
+                        self.factory,
                         result["article_id"],
                         entry,
                     )

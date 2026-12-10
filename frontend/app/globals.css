@@ -302,6 +302,22 @@ button:disabled {
   position: relative;
 }
 
+.feed-empty-state {
+  padding: 3rem 1.5rem;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.feed-empty-title {
+  font-size: 1.1rem;
+  margin-bottom: 0.5rem;
+}
+
+.feed-empty-subtitle {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
 /* New articles banner */
 .new-articles-banner {
   width: 100%;

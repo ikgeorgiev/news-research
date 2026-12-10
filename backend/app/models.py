@@ -139,6 +139,20 @@ class ArticleEnrichment(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ArticleBody(Base):
+    """Immutable structured reader document archived per article."""
+
+    __tablename__ = "article_bodies"
+
+    article_id: Mapped[int] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    wire_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    body_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class IngestionRun(Base):
     __tablename__ = "ingestion_runs"
 

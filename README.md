@@ -15,7 +15,7 @@ Local-first news and press-release aggregation platform for closed-end funds (CE
 - Continuous independent-source RSS ingestion with conditional GETs, failure backoff, and daily poll compaction
 - Tiered CEF ticker extraction with confidence scoring, sponsor/fund keyword validation, table-row extraction, and post-commit full-page coverage checks
 - URL + title-window deduplication and admin maintenance workflows (remap, revalidate, false-positive purge, dedupe)
-- Immutable local reader archives served via `GET /api/v1/news/{id}/body` for the in-app article reader
+- Immutable reader body archives stored in PostgreSQL (`article_bodies`) and served via `GET /api/v1/news/{id}/body` for the in-app article reader
 - Real-time SSE updates via PostgreSQL `LISTEN/NOTIFY` (with adaptive polling fallback) and Web Push (VAPID) notifications
 - Filterable feed UI with watchlists, unread tracking, provider/ticker/search filters, and cursor pagination
 
@@ -24,7 +24,6 @@ Local-first news and press-release aggregation platform for closed-end funds (CE
 - `backend/` — FastAPI service, ingestion engine, Alembic migrations, CLI helpers (`backend/scripts/`), and tests
 - `frontend/` — Next.js UI, hooks, and Vitest suite
 - `data/cef_tickers.csv` — CEF ticker universe (367 funds)
-- `data/article-bodies/` — local archived article bodies served by the backend
 - `monitoring/` — Prometheus config/alerts and provisioned Grafana dashboard
 - `docs/architecture.md` — detailed ingestion, enrichment, reader archive, discovery worker, and monitoring notes
 
@@ -80,12 +79,11 @@ npm run dev
 
 ```bash
 cp .env.example .env
-mkdir -p data/article-bodies
 docker compose up --build
 ```
 
 - Published Compose ports bind to `127.0.0.1` by default (`POSTGRES_PORT=5433`, `BACKEND_PORT=8001`, `FRONTEND_PORT=3005`).
-- The backend mounts `./data:/app/data` for `cef_tickers.csv`, `article-bodies/`, and optional SQLite discovery state. The frontend container has no filesystem mount and reads archived article bodies over the backend API.
+- The backend mounts `./data:/app/data` for `cef_tickers.csv` and optional SQLite discovery state. Archived reader bodies live in PostgreSQL (`article_bodies`), and the frontend container has no filesystem mount.
 - Before exposing beyond localhost, replace placeholder values in `.env` (`POSTGRES_PASSWORD`, `GRAFANA_PASSWORD`, `ADMIN_API_KEY`). If running behind a reverse proxy, set `BEHIND_PROXY=true` and `TRUSTED_PROXY_IPS`.
 
 ## Monitoring (Prometheus + Grafana)
@@ -108,7 +106,7 @@ docker compose --profile monitoring up -d --no-deps prometheus grafana
 - `GET /api/v1/news` — cursor-paginated articles (`ticker`, `provider`, `source`, `q`, `from`, `to`, `include_unmapped`, `include_unmapped_from_provider`)
 - `GET /api/v1/news/ids` — cursor-paginated article IDs (`limit`, `cursor`)
 - `GET /api/v1/news/{id}` — single article detail
-- `GET /api/v1/news/{id}/body` — validated local archived reader body (never fetches upstream)
+- `GET /api/v1/news/{id}/body` — validated database-archived reader body (never fetches upstream)
 - `GET /api/v1/events/news` — SSE stream for real-time article updates
 
 ### Web Push
