@@ -8,6 +8,7 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 - **SQLite / batch mode:** Setting `INGESTION_INDEPENDENT_SOURCES=false` (or running against SQLite) uses serial batch cycles.
 - **Plan refresh & maintenance:** Source plans refresh every `SOURCE_PLAN_REFRESH_SECONDS` (default `30`). Maintenance tasks (post-ingestion remaps, stale revalidation, raw-feed pruning, and poll compaction) run on a single worker every `INGESTION_MAINTENANCE_SECONDS` (default `60`).
 - **HTTP transport & caching:** The backend uses a shared `httpx.Client` (HTTP/2 + connection pooling) with conditional GET (`ETag` / `Last-Modified`). HTTP cache validators advance only after response processing finishes so a mid-feed database failure retains earlier commits while allowing unprocessed entries to be retried.
+- **Language filtering:** Entries with an explicit non-English language signal (RSS metadata, Business Wire `/news/home/<id>/<lang>` URLs/GUIDs, GlobeNewswire `/news-release/.../<lang>/` URLs, or unambiguous locale path prefixes) are skipped across all sources before persistence or page fetches. Entries without language metadata are kept.
 - **Lock ordering:** Entry transactions release article/raw deduplication locks before moving to the next entry to avoid deadlocks when overlapping feeds list articles in opposite orders.
 
 ## Ticker Extraction, Enrichment & Retries

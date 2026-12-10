@@ -17,7 +17,17 @@ from app.ticker_extraction import (
 )
 from app.utils import canonicalize_url, clean_summary_text, parse_datetime, to_utc
 
-LANGUAGE_SEGMENT_PATTERN = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$", re.IGNORECASE)
+LANGUAGE_SEGMENT_PATTERN = re.compile(
+    r"^[a-z]{2}(?:-(?:[a-z]{2}|[a-z]{4}|\d{3}))?$",
+    re.IGNORECASE,
+)
+# Common 2-letter country/section URL prefixes that are not reliable language
+# indicators when appearing as the very first path segment without a subtag.
+AMBIGUOUS_LEADING_SEGMENTS = frozenset({"us", "gb", "au", "nz", "ir", "pr", "uk", "ca"})
+BUSINESSWIRE_GUID_LANG_PATTERN = re.compile(
+    r"^(?:bw:\d+:|\d+)([a-z]{2}(?:-(?:[a-z]{2}|[a-z]{4}|\d{3}))?)$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -50,25 +60,33 @@ def primary_language(value: object) -> str | None:
     text = str(value or "").strip().lower()
     if not text:
         return None
-    return re.split(r"[-_]", text, maxsplit=1)[0] or None
+    primary = re.split(r"[-_]", text, maxsplit=1)[0] or None
+    if primary == "eng":
+        return "en"
+    return primary
 
 
-def extract_entry_language(entry: dict, raw_link: str) -> str | None:
-    language = primary_language(entry.get("language") or entry.get("dc_language"))
-    if language:
-        return language
-
-    title_detail = entry.get("title_detail")
-    if isinstance(title_detail, dict):
-        language = primary_language(title_detail.get("language"))
-        if language:
-            return language
-
+def _extract_language_from_url(raw_link: str, *, source_code: str | None = None) -> str | None:
     parsed = urlparse(raw_link)
+    host = (parsed.hostname or "").lower()
     path_parts = [part for part in parsed.path.split("/") if part]
-    if path_parts and LANGUAGE_SEGMENT_PATTERN.match(path_parts[0]):
-        return primary_language(path_parts[0])
 
+    # Business Wire URLs encode language positionally at /news/home/<id>/<lang>[/<slug>].
+    if (
+        len(path_parts) >= 4
+        and path_parts[0].lower() == "news"
+        and path_parts[1].lower() == "home"
+        and path_parts[2].isdigit()
+        and LANGUAGE_SEGMENT_PATTERN.match(path_parts[3])
+        and (
+            source_code == "businesswire"
+            or host == "businesswire.com"
+            or host.endswith(".businesswire.com")
+        )
+    ):
+        return primary_language(path_parts[3])
+
+    # GlobeNewswire URLs encode language after /news-release/.../<lang>/<slug>.
     for index, part in enumerate(path_parts):
         if part.lower() != "news-release":
             continue
@@ -77,14 +95,53 @@ def extract_entry_language(entry: dict, raw_link: str) -> str | None:
                 return primary_language(candidate)
         break
 
+    # Leading locale segment (e.g., /fr/news-releases/... or /zh-cn/...).
+    if path_parts and LANGUAGE_SEGMENT_PATTERN.match(path_parts[0]):
+        first = path_parts[0].lower()
+        if "-" in first or first not in AMBIGUOUS_LEADING_SEGMENTS:
+            return primary_language(first)
+
+    return None
+
+
+def extract_entry_language(
+    entry: dict,
+    raw_link: str,
+    *,
+    source_code: str | None = None,
+) -> str | None:
+    language = primary_language(entry.get("language") or entry.get("dc_language"))
+    if language:
+        return language
+
+    for detail_key in ("title_detail", "summary_detail"):
+        detail = entry.get(detail_key)
+        if isinstance(detail, dict):
+            language = primary_language(detail.get("language"))
+            if language:
+                return language
+
+    url_language = _extract_language_from_url(raw_link, source_code=source_code)
+    if url_language:
+        return url_language
+
+    # Business Wire GUIDs carry the language suffix (e.g., 20261210447498fr, bw:12345:fr).
+    if source_code == "businesswire" or is_businesswire_article_url(raw_link):
+        raw_guid = str(entry.get("id") or entry.get("guid") or "").strip()
+        match = BUSINESSWIRE_GUID_LANG_PATTERN.fullmatch(raw_guid)
+        if match:
+            return primary_language(match.group(1))
+
     return None
 
 
 def should_skip_entry_language(source_code: str | None, language: str | None) -> bool:
-    # GlobeNewswire often publishes the same release in multiple languages with
-    # different URLs/titles. Keep English when the feed gives us a language
-    # signal; keep unknown-language entries so older/stubbed feeds are not lost.
-    return source_code == "globenewswire" and language is not None and language != "en"
+    # Wire services (Business Wire, GlobeNewswire, PR Newswire) publish releases
+    # in many languages with separate URLs/titles. Keep English when a language
+    # signal is present, and keep unknown-language entries so feeds/fixtures
+    # without language metadata are not dropped.
+    _ = source_code
+    return language is not None and language != "en"
 
 
 def matches_detached_raw_row(
@@ -127,7 +184,7 @@ def prepare_feed_entries(
         raw_link = canonicalize_url(raw_link_input)
         if not title or not raw_link:
             continue
-        language = extract_entry_language(entry, raw_link)
+        language = extract_entry_language(entry, raw_link, source_code=source_code)
         if should_skip_entry_language(source_code, language):
             continue
 
