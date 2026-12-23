@@ -35,24 +35,18 @@ Keep PostgreSQL in Docker and run backend/frontend locally with hot reload:
    ```powershell
    Copy-Item .env.example .env
    ```
-2. **Start PostgreSQL:**
+2. **Start PostgreSQL, the backend and the frontend in one terminal**
    ```powershell
-   .\dev-db.ps1 -Wait
+   .\dev -StartDb
    ```
-3. **Start backend locally:**
-   ```powershell
-   .\dev-backend.ps1
-   ```
-4. **Start frontend locally:**
-   ```powershell
-   .\dev-frontend.ps1
-   ```
-5. **Open:**
+   When PostgreSQL is already running, just run `.\dev`. Press **Ctrl+C** to stop both app servers and leave PostgreSQL running.
+3. **Open:**
    - UI: http://127.0.0.1:3005
    - API docs: http://127.0.0.1:8001/docs
 
 ### Helper Script Notes
 
+- `dev.ps1` runs both app helpers in the same PowerShell terminal on Windows. Use `-StartDb` to start Docker's PostgreSQL service and wait for it, or `-DisableScheduler` to skip background polling.
 - `dev-db.ps1` starts only the `db` service (`docker compose up -d db`).
 - `dev-backend.ps1` manages `backend/.venv`, syncs exact pins when stale, ensures the target DB exists, runs `python migrate.py`, and starts Uvicorn. Pass `-DisableScheduler` to disable background polling for one run, or `-Port` / `-BindHost` / `-DbHost` / `-DbPort` to override defaults. If `ADMIN_API_KEY` is blank in `.env`, a temporary undisclosed key is generated.
 - `dev-frontend.ps1` syncs `frontend/node_modules` via `npm ci` when stale and points `NEXT_PUBLIC_API_BASE` at `http://127.0.0.1:8001` (override with `-Port` / `-ApiBase`).
