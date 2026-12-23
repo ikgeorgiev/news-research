@@ -3,11 +3,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import Article, ArticleTicker, RawFeedItem, Source, Ticker
 from app.query_utils import active_ticker_mapped_exists, contains_literal_pattern
+from app.sources import GNW_ORIGIN, MARKETMINUTE_NAME
 from app.utils import to_utc
 
 GENERAL_UNMAPPED_PROVIDER = "Business Wire"
@@ -116,11 +117,13 @@ def article_resolved_provider_name(
         .order_by(RawFeedItem.id.asc())
         .limit(1)
     )
-    return func.coalesce(
-        canonical.scalar_subquery(),
-        recorded.scalar_subquery(),
-        latest.scalar_subquery(),
-        fallback_provider_name_col,
+    # A later direct copy can share the canonical URL of the first republisher.
+    return case(
+        (fallback_provider_name_col == MARKETMINUTE_NAME, fallback_provider_name_col),
+        (and_(fallback_provider_name_col == "FinancialContent", canonical_url_col.startswith(GNW_ORIGIN)), fallback_provider_name_col),
+        else_=func.coalesce(
+            canonical.scalar_subquery(), recorded.scalar_subquery(), latest.scalar_subquery(), fallback_provider_name_col,
+        ),
     )
 
 

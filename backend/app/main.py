@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.article_enrichment import ArticleEnrichmentWorker
-from app.financialcontent.runtime import FinancialContentWorker
+from app.financialcontent.runtime import FinancialContentWorker, MarketMinuteWorker
 from app.free_news import FreeDiscoveryWorker
 from app.database import db_health_check, get_session_factory
 from app.ingestion import sync_runtime_state
@@ -100,12 +100,16 @@ async def lifespan(app: FastAPI):
         financialcontent_worker = FinancialContentWorker(settings, session_factory)
         cleanup.callback(financialcontent_worker.stop)
         financialcontent_worker.start()
+        marketminute_worker = MarketMinuteWorker(settings, session_factory)
+        cleanup.callback(marketminute_worker.stop)
+        marketminute_worker.start()
         free_discovery = FreeDiscoveryWorker(settings)
         cleanup.callback(free_discovery.stop)
         free_discovery.start()
 
         for name, resource in (
             ("financialcontent_worker", financialcontent_worker),
+            ("marketminute_worker", marketminute_worker),
             ("free_discovery_worker", free_discovery),
             ("sse_broadcaster", broadcaster),
             ("sse_connection_limiter", SSEConnectionLimiter(settings.sse_max_connections_per_ip)),
@@ -171,6 +175,9 @@ def health():
     fc = getattr(app.state, "financialcontent_worker", None)
     if fc is not None:
         payload["financialcontent"] = fc.snapshot()
+    marketminute = getattr(app.state, "marketminute_worker", None)
+    if marketminute is not None:
+        payload["marketminute"] = marketminute.snapshot()
     scheduler = get_scheduler()
     if scheduler is not None:
         payload["ingestion"] = scheduler.snapshot()

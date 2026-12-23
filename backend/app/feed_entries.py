@@ -54,6 +54,7 @@ class PreparedFeedEntry:
     published_at: datetime
     raw_guid: str | None
     language: str | None = None
+    rss_receipt: tuple[str, datetime] | None = None
 
 
 def primary_language(value: object) -> str | None:

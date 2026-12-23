@@ -11,6 +11,7 @@ from sqlalchemy.sql.dml import Insert
 
 from app.models import Article, RawFeedItem
 from app.pg_utils import hash_hex_to_signed_bigint
+from app.release_matching import release_identity
 from app.utils import sha256_str, to_json_safe
 
 if TYPE_CHECKING:
@@ -282,6 +283,17 @@ def _upsert_raw_feed_item(
 # ---------------------------------------------------------------------------
 
 
+def _first_rss_receipts(payload: dict, prepared: PreparedFeedEntry) -> dict[str, str]:
+    # fetched_at also advances on revalidation and alternate-feed discovery.
+    # Preserve the earliest actual HTTP receipt for each monitored feed.
+    receipts = dict(payload.get("_rss_first_seen_utc") or {})
+    if receipt := getattr(prepared, "rss_receipt", None):
+        label, received = receipt
+        stamp = received.astimezone(timezone.utc).isoformat(timespec="microseconds")
+        receipts[label] = min(receipts.get(label, stamp), stamp)
+    return receipts
+
+
 def _persist_raw_feed_item(
     db: Session,
     *,
@@ -303,11 +315,27 @@ def _persist_raw_feed_item(
         "source": entry_source_name,
         "language": prepared.language,
     }
+    contributors = prepared.entry.get("contributors")
+    if contributors and (original := release_identity(prepared.raw_link)) and original[0] == "globenewswire":
+        names = [c["name"] for c in contributors
+                 if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"]]
+        if names:
+            payload["gnw_contributors"] = names
+    elif prepared.raw_guid and prepared.raw_guid.startswith("gnw:"):
+        source = prepared.entry.get("source")
+        href = source.get("href") if isinstance(source, dict) else None
+        identity = release_identity(href)
+        if identity and identity[0] == "globenewswire" and prepared.raw_guid == f"gnw:{identity[1]}:{identity[2]}":
+            payload["gnw_original_url"] = href
     if enrichment_retry is not None and article is None:
         payload["_page_enrichment"] = enrichment_retry
     row = existing_row or _find_existing_raw_feed_item(
         db, source_id=source_id, prepared=prepared,
     )
+    existing_payload = (row.raw_payload_json or {}) if row else {}
+    receipts = _first_rss_receipts(existing_payload, prepared)
+    if receipts:
+        payload["_rss_first_seen_utc"] = receipts
     if row is None:
         candidate_values = {
             "source_id": source_id,
@@ -327,7 +355,6 @@ def _persist_raw_feed_item(
         if row is None:
             raise RuntimeError("raw feed item upsert failed to resolve target row")
 
-    existing_payload = row.raw_payload_json or {}
     existing_alt: list[str] = list(existing_payload.get("_alt_feed_urls") or [])
     if row.feed_url and row.feed_url != feed_url:
         if row.feed_url not in existing_alt:
@@ -363,10 +390,22 @@ def _preserve_alt_feed_url(
     row = existing_row or _find_existing_raw_feed_item(
         db, source_id=source_id, prepared=prepared,
     )
-    if row is None or not row.feed_url or row.feed_url == feed_url:
+    if row is None or not row.feed_url:
         return
 
     payload = dict(row.raw_payload_json or {})
+    if getattr(prepared, "rss_receipt", None):
+        receipts = _first_rss_receipts(payload, prepared)
+        changed = receipts != payload.get("_rss_first_seen_utc")
+        new_feed = row.feed_url != feed_url and feed_url not in payload.get("_alt_feed_urls", [])
+        if changed or new_feed:
+            # Parallel Yahoo chunks can finish in a different order than they arrived.
+            db.refresh(row, with_for_update=True)
+            payload = dict(row.raw_payload_json or {})
+            payload["_rss_first_seen_utc"] = _first_rss_receipts(payload, prepared)
+            row.raw_payload_json = payload
+    if row.feed_url == feed_url:
+        return
     alt: list[str] = list(payload.get("_alt_feed_urls") or [])
     if feed_url not in alt:
         alt.append(feed_url)

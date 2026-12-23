@@ -71,6 +71,9 @@ export function NewsFeedSection({
         const isExpanded = viewMode === "full" || expandedIds.has(item.id)
         const link = articleLink(item)
         const safeItemUrl = link?.url
+        const category = item.provider === "GlobeNewswire"
+          ? item.source.match(/^GlobeNewswire - (?:Industry News on )?(Investment Services|Financials|Management Statements)$/)?.[1]
+          : undefined
 
         return (
           <article key={item.id} data-news-id={item.id} className={`feed-row-wrapper ${isRead ? "read" : "unread"}`}>
@@ -94,6 +97,7 @@ export function NewsFeedSection({
                   <div className="source-and-tickers">
                     <span className="source" title={link?.original && item.provider !== link.publisher ? `${link.publisher} · received via ${item.provider}` : item.provider}>
                       {item.provider}
+                      {category && <span className="source-origin"> · {category}</span>}
                       {link?.original && item.provider !== link.publisher && <span className="source-origin"> · {link.publisher}</span>}
                     </span>
                     <div className="ticker-rack">

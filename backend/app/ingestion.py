@@ -31,6 +31,7 @@ from app.models import (
 )
 from app.push_alerts import check_and_send_alerts_locked, push_dispatcher_is_active
 from app.sources import (
+    GNW_CATEGORY_FEEDS,
     PAGE_FETCH_CONFIGS,
     FeedDef,
     SourceFeed,
@@ -195,14 +196,24 @@ def _run_feed_ingestion(
         source_row: Source,
         feed_def: FeedDef,
     ) -> IngestFeedResult:
+        options = {}
+        category = GNW_CATEGORY_FEEDS.get(feed_def.url)
+        if feed_def.published_after is not None:
+            options["issuer_feed_start"] = feed_def.published_after
+            # Category subscriptions run continuously from their activation
+            # time. The issuer subscription opens with a new weekday baseline.
+            options["issuer_baseline_required"] = category is None
+        if category:
+            options["receipt_label"] = category
+        elif source_row.code == "yahoo" and getattr(settings, "globenewswire_category_start", None):
+            options["receipt_label"] = "Yahoo Finance"
         return ingest_feed(
             task_db,
             source=source_row,
             feed_url=feed_def.url,
             persistence_policy_override=feed_def.persistence_policy_override,
             article_source_name=feed_def.article_source_name,
-            **({"issuer_feed_start": feed_def.published_after, "issuer_baseline_required": True}
-               if feed_def.published_after is not None else {}),
+            **options,
             **feed_ingest_kwargs,
         )
 

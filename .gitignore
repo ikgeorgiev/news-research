@@ -53,4 +53,6 @@ data/article-bodies/
 
 # Local collector databases, journals and singleton locks
 data/financialcontent.sqlite*
+data/marketminute.sqlite*
 data/free-discovery.sqlite*
+data/news-trials/

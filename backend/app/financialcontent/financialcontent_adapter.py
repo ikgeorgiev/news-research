@@ -134,7 +134,11 @@ def parse_article(content, *, article_url, expected_title, expected_wire_key=Non
 async def fetch_article(client, url):
     """Single bounded request. Caller must persist refusal/backoff state."""
     validate_url(url)
+    return await fetch_body(client, url)
 
+
+async def fetch_body(client, url):
+    """Fetch a body after the provider adapter has validated its URL."""
     async def read():
         async with client.stream('GET', url, follow_redirects=False) as response:
             if response.status_code != 200:

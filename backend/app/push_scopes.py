@@ -13,6 +13,7 @@ from app.article_filters import GENERAL_UNMAPPED_PROVIDER, build_article_query
 from app.config import Settings
 from app.models import Article, ArticleTicker, PushSubscription, Ticker
 from app.query_utils import iter_chunks
+from app.sources import has_republisher_attribution
 from app.utils import sha256_str
 
 # Share the push_alerts logger so operational filters and test assertions observe scope warnings.
@@ -303,7 +304,10 @@ def build_push_payload(
     newest = rows[0]
     count = len(rows)
     ticker_text = ", ".join(all_tickers[:5]) if all_tickers else "General"
-    body = f"{ticker_text}{'...' if len(all_tickers) > 5 else ''}\n{newest.title}"
+    headline = newest.title
+    if has_republisher_attribution(newest.provider_name, newest.canonical_url):
+        headline = f"{newest.provider_name} · {headline}"
+    body = f"{ticker_text}{'...' if len(all_tickers) > 5 else ''}\n{headline}"
     return {
         "kind": "news_alert",
         "title": f"CEF News: {count} new article{'s' if count != 1 else ''}",

@@ -37,10 +37,18 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 
 ## Optional Discovery Workers
 
+### Direct GlobeNewswire categories
+
+With `SOURCE_ENABLE_GN=true`, set `GLOBENEWSWIRE_CATEGORY_START` once to the current UTC time in ISO 8601 format and reload the backend. The scheduler adds Investment Services, Financials and Management Statements alongside Public Companies. Each [public RSS feed](https://www.globenewswire.com/rss/list) runs continuously with at least 60 seconds between category polls and longer delays on errors. Keep the same activation time across restarts. A category item must have a publication time after activation. Existing ticker checks and subscriber preferences apply. When a category delivers a new story first, the feed shows its name beside GlobeNewswire. Further copies of the release keep the original attribution.
+
+Run `python -m scripts.gnw_category_timing` from `backend` to compare the first recorded RSS response times for active funds. The report pairs one English GlobeNewswire ID with Yahoo only when the article, normalized headline and UTC publication minute agree. A positive `yahoo_minus_category_seconds` means the app received the category first. A release present in several categories counts once in the total. The report uses retained raw items, so older observations expire with raw feed retention. It measures arrival at the app, including polling and caching delays. It cannot establish when an upstream site first listed a release or when an alert reached a subscriber.
+
 ### FinancialContent (`SOURCE_ENABLE_FINANCIALCONTENT`)
 
 - Opt-in production republisher worker (`backend/app/financialcontent/`) backed by `data/financialcontent.sqlite` (`FINANCIALCONTENT_STATE_PATH`) during weekday 10:00–24:00 Kyiv hours.
 - Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines, validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `article_bodies`.
+
+With `SOURCE_ENABLE_FINANCIALCONTENT_GNW=true`, the worker also polls FinancialContent’s public GlobeNewswire listing every 60 seconds during its weekday session. Each session starts with a baseline. New candidates require fund ticker evidence from the release and a confirmed GlobeNewswire original. The first provider to deliver a verified release keeps attribution in the feed. A FinancialContent discovery displays **FinancialContent · GlobeNewswire**, opens the original publisher link, and uses the existing alert settings.
 
 ### Free Discovery (`SOURCE_ENABLE_FREE_DISCOVERY`)
 
@@ -53,6 +61,26 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 backend\.venv\Scripts\python.exe backend\scripts\free_discovery_report.py report --store data\free-discovery.sqlite --limit 100
 backend\.venv\Scripts\python.exe backend\scripts\free_discovery_report.py check-config path\to\feeds.json
 ```
+
+### MarketMinute live feed
+
+Set `SOURCE_ENABLE_MARKETMINUTE=true` to poll the public Business Wire listing every 60 seconds while the backend scheduler is running. The worker remembers its first listing as a baseline in `data/marketminute.sqlite` and queues newly listed candidates across restarts and midnight. It selects candidates by headline and linked fund symbols, checks the article's headline, timestamp, original Business Wire ID and CEF ticker evidence, and saves release metadata. Releases discovered here show **MarketMinute · Business Wire** in the feed and open the original publisher link. The existing watchlist and alert filters apply. The `marketminute.listing_health` section of `/health` shows the latest poll and any provider backoff.
+
+Set `SOURCE_ENABLE_MARKETMINUTE_GNW=true` alongside the MarketMinute switch to watch its GlobeNewswire listing every 60 seconds. The first snapshot establishes a separate baseline. The worker records each new headline’s first appearance, checks the fund symbols in the article, and confirms the English GlobeNewswire original before delivery. A linked original can be confirmed from its publisher page. For copies without a release link, the worker matches the headline and publication minute to a direct GlobeNewswire record and checks the named issuer, excerpt, or publisher article. It saves the MarketMinute body evidence while waiting for confirmation. Eligible releases first delivered by this route display **MarketMinute · GlobeNewswire** and use the existing alert settings.
+
+During a GlobeNewswire timing trial, `python tools/marketminute_gnw_timing.py <reference-capture.json> --follow` compares the two live workers with the direct GlobeNewswire feeds sampled by the trial. For releases seen on both republishers, the comparison checks the headline, issuer, publication time and body text. The report keeps the FinancialContent trial observer’s timestamps and the live worker’s timestamps separately. The `financialcontent_live` section compares new releases after the live baseline and records when polling windows overlap.
+
+### Measuring MarketMinute and NewsRPM discovery latency
+
+The standalone trial reads the active CEF registry and enabled RSS plan from the project database. It polls the reference feeds directly, so it can run while the backend is stopped. Run it from `backend/` with the project virtual environment.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.news_source_trial --source marketminute --polls 9 --interval 60
+```
+
+The public trial samples one MarketMinute Business Wire listing. It selects likely CEF announcements using linked symbols and the existing headline matcher, verifies fund tickers in the article, and reads the publisher's original wire link. For the API trial, set `NEWSRPM_API_KEY` in the project `.env` and use `--source newsrpm`. That mode queries press releases in ticker batches, 40 symbols per request by default. It records candidates returned by the ticker filter. An original wire ID is still required for timing. [NewsRPM API documentation](https://www.cloudquote.io/docs/newsrpm-api)
+
+Each run writes a UTC-stamped JSON file under `data/news-trials/` and updates it after each poll. The file includes per-feed poll outcomes, candidate URLs, and first receipt times. A positive lead means the candidate appeared in a sampled response before the same wire ID appeared in a reference response. The initial snapshots and known pre-trial releases are excluded from lead statistics. Same-title copies without a wire ID are marked unconfirmed. An unmatched release indicates the reference samples lacked an exact ID by the end of the run. The polling interval limits how precisely the samples can establish when a publisher made a release available.
 
 ## Observability & Monitoring
 

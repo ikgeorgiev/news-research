@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import Article, ArticleTicker, RawFeedItem, Source
+from app.release_matching import businesswire_original_url, release_identity
 from app.sources import (
     PAGE_FETCH_CONFIGS,
     POLICY_GENERAL_ALLOWED,
@@ -64,6 +65,7 @@ def load_raw_contexts(
             RawFeedItem.article_id,
             Source.code,
             RawFeedItem.raw_link,
+            RawFeedItem.raw_guid,
             RawFeedItem.feed_url,
             RawFeedItem.raw_payload_json,
         )
@@ -74,11 +76,18 @@ def load_raw_contexts(
         query = query.where(Source.code == source_code)
 
     raw_contexts_by_article: dict[int, list[RawContext]] = {}
-    for article_id, raw_source_code, raw_link, feed_url, payload in db.execute(
+    for article_id, raw_source_code, raw_link, raw_guid, feed_url, payload in db.execute(
         query.order_by(RawFeedItem.article_id.asc(), RawFeedItem.id.desc())
     ).all():
         if article_id is None:
             continue
+        if raw_source_code in {"marketminute", "financialcontent"}:
+            identity = release_identity(raw_link, raw_guid, raw_source_code)
+            original = (payload or {}).get("gnw_original_url")
+            if original and identity and release_identity(original) == identity:
+                raw_link = original
+            elif raw_source_code == "marketminute":
+                raw_link = businesswire_original_url(identity) or raw_link
         contexts = raw_contexts_by_article.setdefault(article_id, [])
         contexts.append((raw_source_code, raw_link, feed_url))
         seen = {feed_url}
@@ -244,14 +253,15 @@ def _reextract_purge_article_tickers(
             if page_fetch_status is not None and any_fetch_attempted:
                 page_fetch_status.append("ok" if any_fetch_succeeded else "failed")
             return hits
-        config = PAGE_FETCH_CONFIGS.get(source_code)
+        wire = release_identity(raw_link) if source_code in {"marketminute", "financialcontent"} else None
+        config = PAGE_FETCH_CONFIGS.get(wire[0] if wire else source_code)
         if config is None:
             continue
         any_fetch_attempted = True
         page_timeout = (
             globenewswire_source_page_timeout_seconds
             if (
-                source_code == "globenewswire"
+                config.source_code == "globenewswire"
                 and globenewswire_source_page_timeout_seconds is not None
             )
             else timeout_seconds

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import re
 import time
@@ -17,6 +18,8 @@ from app.feed_entries import PreparedFeedEntry, prepare_feed_entries
 from app.models import IngestionRun, RawFeedItem, Source
 from app.pg_utils import acquire_article_dedupe_locks
 from app.raw_feed_items import _acquire_raw_item_locks
+from app.release_matching import businesswire_original_url, release_identity
+from app.sources import MARKETMINUTE_BASE, MARKETMINUTE_NAME
 from app.ticker_context import load_ticker_context
 from app.utils import normalize_title, sha256_str
 
@@ -40,7 +43,8 @@ def guard_wire_identity(db: Session, prepared: PreparedFeedEntry, source_id: int
     )
     url_hash = sha256_str(prepared.article_url)
     title_hash = sha256_str(normalize_title(prepared.title))
-    acquire_article_dedupe_locks(db, url_hash, title_hash)
+    original = businesswire_original_url(release_identity(prepared.raw_link, prepared.raw_guid, "financialcontent"))
+    acquire_article_dedupe_locks(db, url_hash, title_hash, sha256_str(original) if original else url_hash)
     existing = find_matching_article(
         db,
         url_hash=url_hash,
@@ -70,6 +74,7 @@ def deliver(
     *,
     listing_seen_at: str,
     body_received_at: str,
+    source_code: str = "financialcontent",
 ) -> dict[str, Any]:
     assert factory is not None
     started = time.perf_counter()
@@ -77,38 +82,66 @@ def deliver(
         if db.get_bind().dialect.name == "postgresql":
             db.execute(text("SET LOCAL statement_timeout='5s'"))
             db.execute(text("SET LOCAL lock_timeout='4s'"))
-        source = db.scalar(select(Source).where(Source.code == "financialcontent"))
+        providers = {
+            "financialcontent": ("FinancialContent", "https://markets.chroniclejournal.com"),
+            "marketminute": (MARKETMINUTE_NAME, MARKETMINUTE_BASE),
+        }
+        name, base_url = providers[source_code]
+        source = db.scalar(select(Source).where(Source.code == source_code))
         if source is None:
             source = Source(
-                code="financialcontent",
-                name="FinancialContent",
-                base_url="https://markets.chroniclejournal.com",
+                code=source_code,
+                name=name,
+                base_url=base_url,
                 enabled=True,
             )
             db.add(source)
             db.flush()
         if not source.enabled:
-            raise RuntimeError("FinancialContent source was disabled; refusing delivery")
+            raise RuntimeError(f"{name} source was disabled; refusing delivery")
         context = load_ticker_context(db)
         prepared = prepare_feed_entries([entry], datetime.now(timezone.utc), source_code=source.code)
         if len(prepared) != 1:
             raise ValueError("Expected one validated article")
+        item = prepared[0]
+        page_hits = None
+        wire_name = "Business Wire"
+        if source_code == "marketminute" or entry.get("_gnw_confirmation"):
+            # Keep the actual discovery URL in raw provenance, and open the
+            # validated original publisher URL from the feed and notifications.
+            original = entry["source"]["href"]
+            identity = release_identity(original)
+            if not identity or identity != release_identity(None, item.raw_guid, source_code):
+                raise IdentityConflict(f"{name} original URL and wire identifier disagree")
+            if identity[0] == "globenewswire" and not entry.get("_gnw_confirmation"):
+                raise IdentityConflict("Missing GlobeNewswire original confirmation")
+            if source_code == "financialcontent" and identity[0] != "globenewswire":
+                raise IdentityConflict("Unexpected FinancialContent wire confirmation")
+            wire_name = {"businesswire": "Business Wire", "globenewswire": "GlobeNewswire"}[identity[0]]
+            item = replace(item, article_url=original, is_exact_source_url=False)
+            page_hits = {
+                symbol: (match_type, confidence)
+                for symbol, (match_type, confidence) in entry["_page_ticker_hits"].items()
+                if symbol in context.known_symbols
+            }
+        else:
+            guard_wire_identity(db, item, source.id)
         source_id = source.id
-        guard_wire_identity(db, prepared[0], source_id)
         run = IngestionRun(source_id=source_id, feed_url=entry["link"], status="running", items_seen=1)
         db.add(run)
         result = process_single_entry(
             db,
-            prepared=prepared[0],
+            prepared=item,
             source=source,
-            source_name="Business Wire",
-            provider_name="FinancialContent",
+            source_name=wire_name,
+            provider_name=name,
             feed_url=entry["link"],
             known_symbols=context.known_symbols,
             symbol_to_id=context.symbol_to_id,
             symbol_keywords=context.symbol_keywords,
             timeout_seconds=4,
             page_config=None,
+            validated_page_hits=page_hits,
             persistence_policy_override="validated_mapping_required",
             recorded_guids=set(),
             recorded_pairs=set(),

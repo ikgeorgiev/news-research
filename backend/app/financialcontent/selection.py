@@ -148,3 +148,10 @@ def candidate_reason(title, ticker_context):
     from app.financialcontent.title_names import expanded_candidate_reason
 
     return expanded_candidate_reason(title, ticker_context)
+
+
+def listing_candidate_reason(item, context):
+    quoted = context.known_symbols.intersection(item.get("quote_symbols", ()))
+    if quoted:
+        return "linked_quote:" + ",".join(sorted(quoted))
+    return candidate_reason(item["title"], context)

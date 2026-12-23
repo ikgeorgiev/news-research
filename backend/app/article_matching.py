@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.constants import TITLE_DEDUP_WINDOW_HOURS
 from app.models import Article, RawFeedItem, Source
 from app.pg_utils import acquire_article_dedupe_locks
-from app.release_matching import release_identity, select_release_candidate
+from app.release_matching import businesswire_original_url, release_identity, select_release_candidate
+from app.sources import MARKETMINUTE_NAME, has_republisher_attribution
 from app.utils import (
     GENERAL_SOURCE_CODE,
     article_content_hash,
@@ -103,9 +104,51 @@ def find_matching_article(
     raw_guid: str | None = None,
     summary: str | None = None,
 ) -> ArticleMatch:
-    article = db.scalar(select(Article).where(Article.canonical_url_hash == url_hash))
+    identity = release_identity(canonical_url, raw_guid, source_code)
+    original = businesswire_original_url(identity)
+    exact_url = Article.canonical_url_hash == url_hash
+    by_url = select(Article).where(exact_url)
+    if original and original != canonical_url:
+        # A wire RSS link can add a slug, change scheme or revise the headline.
+        original_match = and_(
+            Article.canonical_url_hash == sha256_str(original),
+            Article.provider_name == MARKETMINUTE_NAME,
+        )
+        by_url = select(Article).where(or_(exact_url, original_match)).order_by(exact_url.desc())
+    article = db.scalar(by_url.limit(1))
     if article is not None:
-        return ArticleMatch(article=article, matched_by_url=True)
+        return ArticleMatch(article=article, matched_by_url=article.canonical_url_hash == url_hash)
+
+    if identity and identity[0] == "globenewswire" and source_code in {"financialcontent", "marketminute", "globenewswire"}:
+        _, wire_id, language = identity
+        saved = (select(Article).join(RawFeedItem, RawFeedItem.article_id == Article.id)
+                 .join(Source, Source.id == RawFeedItem.source_id))
+        article = db.scalar(saved.where(Source.code.in_(("financialcontent", "marketminute")),
+                                        RawFeedItem.raw_guid == f"gnw:{wire_id}:{language}")
+                            .order_by(Article.id).limit(1))
+        if article is not None:
+            return ArticleMatch(article=article)
+        if source_code in {"financialcontent", "marketminute"}:
+            # The direct copy can have a different slug after a headline correction.
+            rows = db.execute(saved.add_columns(RawFeedItem.raw_link).where(
+                Source.code == "globenewswire", RawFeedItem.raw_link.contains(f"/{wire_id}/")
+            ).order_by(Article.id))
+            for existing, link in rows:
+                if release_identity(link) == identity:
+                    return ArticleMatch(article=existing)
+
+    if source_code == "marketminute" and original and identity:
+        # A direct feed or the other republisher may already own this wire ID.
+        _, wire_id, language = identity
+        article = db.scalar(
+            select(Article).join(RawFeedItem, RawFeedItem.article_id == Article.id)
+            .join(Source, Source.id == RawFeedItem.source_id)
+            .where(Source.code.in_(("businesswire", "financialcontent")),
+                   RawFeedItem.raw_guid.in_((wire_id + language, f"bw:{wire_id}:{language}")))
+            .order_by(Article.id).limit(1)
+        )
+        if article is not None:
+            return ArticleMatch(article=article)
 
     exclude_source_code = source_code if source_code == GENERAL_SOURCE_CODE else None
     article = find_title_window_match(
@@ -114,7 +157,7 @@ def find_matching_article(
         window_start=window_start,
         window_end=window_end,
         exclude_source_code=exclude_source_code,
-        identity=release_identity(canonical_url, raw_guid, source_code),
+        identity=identity,
         summary=summary,
     )
     if article is not None:
@@ -141,7 +184,9 @@ def upsert_article(
 
     source_name = clamp_label(source_name)
     provider_name = clamp_label(provider_name)
-    acquire_article_dedupe_locks(db, url_hash, title_hash)
+    identity = release_identity(canonical_url, raw_guid, source_code)
+    lock_key = ":".join(identity) if identity and identity[0] == "globenewswire" else businesswire_original_url(identity)
+    acquire_article_dedupe_locks(db, url_hash, title_hash, sha256_str(lock_key) if lock_key else url_hash)
 
     window_start = published_at - timedelta(hours=TITLE_DEDUP_WINDOW_HOURS)
     window_end = published_at + timedelta(hours=TITLE_DEDUP_WINDOW_HOURS)
@@ -202,18 +247,20 @@ def upsert_article(
 
     if not created and (not matched_by_url or allow_url_match_overwrite):
         if matched_by_url:
-            # Same URL, exact source — safe to overwrite all fields.
+            # A republisher's canonical link can be shared with a later direct copy.
             article.title = title
-            article.source_name = source_name
-            article.provider_name = provider_name
+            if not has_republisher_attribution(article.provider_name, article.canonical_url):
+                article.source_name = source_name
+                article.provider_name = provider_name
             if summary:
                 article.summary = summary
         elif summary and len(summary) > len(article.summary or ""):
             # Syndicated copies can enrich the summary while retaining attribution.
             article.summary = summary
-        article.title_normalized_hash = title_hash
-        article.cluster_key = title_hash
-        article.content_hash = article_content_hash(title_hash, article.summary)
+        stored_title_hash = sha256_str(normalize_title(article.title))
+        article.title_normalized_hash = stored_title_hash
+        article.cluster_key = stored_title_hash
+        article.content_hash = article_content_hash(stored_title_hash, article.summary)
         if article.published_at is None or (
             not published_at_is_fallback and to_utc(published_at) > to_utc(article.published_at)
         ):

@@ -15,6 +15,12 @@ from app.utils import clean_summary_text
 WireIdentity = tuple[str, str, str]
 
 
+def businesswire_original_url(identity: WireIdentity | None) -> str | None:
+    if identity and identity[0] == "businesswire":
+        return f"https://www.businesswire.com/news/home/{identity[1]}/{identity[2]}"
+    return None
+
+
 def release_identity(url: str | None, guid: str | None = None,
                      source_code: str | None = None) -> WireIdentity | None:
     try:
@@ -41,7 +47,11 @@ def release_identity(url: str | None, guid: str | None = None,
         match = re.search(r"/news-release/\d{4}/\d{2}/\d{2}/(\d+)/\d+/([a-z]{2})(?:/|$)", parsed.path, re.I)
         if match:
             return "globenewswire", match[1], match[2].lower()
-    if source_code in {"businesswire", "financialcontent"}:
+    if source_code in {"financialcontent", "marketminute"}:
+        match = re.fullmatch(r"gnw:(\d+):en", guid or "", re.I)
+        if match:
+            return "globenewswire", match[1], "en"
+    if source_code in {"businesswire", "financialcontent", "marketminute"}:
         match = re.fullmatch(r"bw:(\d+):([a-z]{2})", guid or "", re.I)
         if match:
             return "businesswire", match[1], match[2].lower()

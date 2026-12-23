@@ -27,6 +27,13 @@ logger = logging.getLogger(__name__)
 POLICY_GENERAL_ALLOWED = "general_allowed"
 POLICY_VALIDATED_MAPPING_REQUIRED = "validated_mapping_required"
 POLICY_SCOPED_CONTEXT_REQUIRED = "scoped_context_required"
+MARKETMINUTE_BASE = "https://mtrustcompany.marketminute.com"
+MARKETMINUTE_NAME = "MarketMinute"
+GNW_ORIGIN = "https://www.globenewswire.com/"
+
+
+def has_republisher_attribution(provider: str, canonical_url: str) -> bool:
+    return provider == MARKETMINUTE_NAME or (provider == "FinancialContent" and canonical_url.startswith(GNW_ORIGIN))
 
 SOURCE_POLICY: dict[str, str] = {
     "businesswire": POLICY_GENERAL_ALLOWED,
@@ -51,10 +58,16 @@ PRNEWSWIRE_FEEDS: list[str] = [
 ]
 
 GLOBENEWSWIRE_FEEDS: list[str] = [
-    # Trial configuration: use the single broad GlobeNewswire public-company feed
-    # instead of the three narrower specialty-business subject feeds.
     "https://www.globenewswire.com/RssFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies",
 ]
+
+# Published links from https://www.globenewswire.com/rss/list. One release
+# can appear under multiple industries as well as a subject code.
+GNW_CATEGORY_FEEDS = {
+    "https://www.globenewswire.com/RssFeed/industry/8777-Investment%20Services/feedTitle/GlobeNewswire%20-%20Industry%20News%20on%20Investment%20Services": "Investment Services",
+    "https://www.globenewswire.com/RssFeed/industry/8000-Financials/feedTitle/GlobeNewswire%20-%20Industry%20News%20on%20Financials": "Financials",
+    "https://www.globenewswire.com/RssFeed/subjectcode/67-Management%20Statements/feedTitle/GlobeNewswire%20-%20Management%20Statements": "Management Statements",
+}
 
 BUSINESSWIRE_FEEDS: list[FeedDef] = [
     FeedDef(
@@ -375,6 +388,12 @@ def build_source_feeds(settings: Settings, db: Session, *, now: datetime | None 
                 article_source_name="GlobeNewswire",
                 published_after=settings.guggenheim_issuer_feed_start,
             ))
+        category_start = getattr(settings, "globenewswire_category_start", None)
+        if category_start and category_start <= (now or datetime.now(timezone.utc)):
+            gnw_feeds.extend(
+                FeedDef(url=url, article_source_name="GlobeNewswire", published_after=category_start)
+                for url in GNW_CATEGORY_FEEDS
+            )
         source_feeds.append(
             SourceFeed(
                 code="globenewswire",
@@ -399,6 +418,11 @@ def build_source_feeds(settings: Settings, db: Session, *, now: datetime | None 
         source_feeds.append(SourceFeed(
             code="financialcontent", name="FinancialContent",
             base_url="https://markets.chroniclejournal.com", feeds=[],
+        ))
+
+    if getattr(settings, "source_enable_marketminute", False):
+        source_feeds.append(SourceFeed(
+            code="marketminute", name=MARKETMINUTE_NAME, base_url=MARKETMINUTE_BASE, feeds=[],
         ))
 
     return source_feeds

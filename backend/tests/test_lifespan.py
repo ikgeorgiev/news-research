@@ -29,7 +29,7 @@ def test_lifespan_unwinds_owned_resources(monkeypatch, failure):
     monkeypatch.setattr(PageAccessStore, "for_database", lambda _: store)
     services = {}
     for name in ("IngestionScheduler", "ArticleEnrichmentWorker", "FinancialContentWorker",
-                 "FreeDiscoveryWorker", "SSEBroadcaster", "PushAlertDispatcher"):
+                 "MarketMinuteWorker", "FreeDiscoveryWorker", "SSEBroadcaster", "PushAlertDispatcher"):
         worker = MagicMock()
         stop = worker.shutdown if name == "IngestionScheduler" else worker.stop
         stop.side_effect = lambda name=name: stopped.append(name)

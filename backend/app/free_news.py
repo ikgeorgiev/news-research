@@ -53,9 +53,9 @@ def load_routes(custom_path: str | Path | None = None) -> dict[str, str]:
     config = json.loads(path.read_text(encoding="utf-8-sig"))
     if config.get("version") != 1 or not isinstance(config.get("feeds"), list) or len(config["feeds"]) > 8:
         raise ValueError("invalid_feed_configuration")
-    from app.sources import GLOBENEWSWIRE_FEEDS
+    from app.sources import GLOBENEWSWIRE_FEEDS, GNW_CATEGORY_FEEDS
 
-    existing = [*GLOBENEWSWIRE_FEEDS, _GUGGENHEIM_GNW_FEED]
+    existing = [*GLOBENEWSWIRE_FEEDS, *GNW_CATEGORY_FEEDS, _GUGGENHEIM_GNW_FEED]
     for row in config["feeds"]:
         url = public_url(row.get("url"))
         parts = urlsplit(url)

@@ -97,6 +97,10 @@ class Settings(BaseSettings):
 
     # Production FC is opt-in; importing reviewed controls is required before HTTP.
     source_enable_financialcontent: bool = False
+    source_enable_financialcontent_gnw: bool = False
+    source_enable_marketminute: bool = False
+    source_enable_marketminute_gnw: bool = False
+    marketminute_state_path: str = str(Path(__file__).resolve().parents[2] / "data" / "marketminute.sqlite")
     source_enable_free_discovery: bool = False
     free_discovery_state_path: str = str(Path(__file__).resolve().parents[2] / "data" / "free-discovery.sqlite")
     gnw_custom_feeds_path: str | None = None
@@ -105,6 +109,7 @@ class Settings(BaseSettings):
     source_enable_yahoo: bool = True
     source_enable_prn: bool = True
     source_enable_gn: bool = True
+    globenewswire_category_start: AwareDatetime | None = None
     # Set to the UTC enrollment time to enable fresh Guggenheim issuer releases.
     guggenheim_issuer_feed_start: AwareDatetime | None = None
     source_enable_bw: bool = True

@@ -16,6 +16,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.models import ArticleBody
+from app.release_matching import release_identity
 
 MAX_ARCHIVE_BYTES = 1024 * 1024
 DROP = {
@@ -189,11 +190,17 @@ def write_reader_archive(
     doc = entry.get("_reader_document")
     if doc is None:
         return "no_structured_body"
+    key = entry.get("id", "")
+    valid_wire = re.fullmatch(r"bw:\d+:en", key)
+    if key.startswith("gnw:"):
+        identity = release_identity(entry["source"]["href"])
+        valid_wire = entry.get("_gnw_confirmation") and identity and identity == release_identity(None, key, "financialcontent")
     if (
-        not re.fullmatch(r"bw:\d+:en", entry.get("id", ""))
+        not valid_wire
         or doc["wire_key"] != entry["id"]
         or doc["title"] != entry["title"]
         or doc["source_url"] != entry["link"]
+        or doc["original_url"] != entry["source"]["href"]
     ):
         raise ValueError("Reader identity mismatch")
     return save_reader_document(db_or_factory, article_id, doc)

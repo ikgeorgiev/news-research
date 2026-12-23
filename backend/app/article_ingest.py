@@ -59,6 +59,7 @@ from app.raw_feed_items import (
 )
 from app import reader_archive
 from app.sources import (
+    has_republisher_attribution,
     PAGE_FETCH_CONFIGS,
     POLICY_GENERAL_ALLOWED,
     SourcePageConfig,
@@ -125,6 +126,7 @@ def process_single_entry(
     symbol_keywords: dict[str, SymbolKeywordProfile | frozenset[str]] | None = None,
     page_fetch_deferred: bool = False,
     postcommit_enrichment_enabled: bool = True,
+    validated_page_hits: dict[str, tuple[str, float]] | None = None,
 ) -> EntryResult:
     result = EntryResult()
     article: Article | None = None
@@ -196,14 +198,12 @@ def process_single_entry(
             ):
                 existing_detached_raw = None
 
-        ticker_hits = extract_entry_tickers(
-            prepared.title,
-            summary or "",
-            prepared.raw_link,
-            feed_url,
-            known_symbols,
-            symbol_keywords=symbol_keywords,
-        )
+        ticker_hits = validated_page_hits
+        if ticker_hits is None:
+            ticker_hits = extract_entry_tickers(
+                prepared.title, summary or "", prepared.raw_link, feed_url, known_symbols,
+                symbol_keywords=symbol_keywords,
+            )
         max_hit_conf = max_ticker_confidence(ticker_hits)
         previous_retry = (
             (existing_detached_raw.raw_payload_json or {}).get(RETRY_KEY)
@@ -306,7 +306,8 @@ def process_single_entry(
             preserve_page_coverage = (
                 not created
                 and not result.used_page_fetch
-                and db.get(ArticleEnrichment, article.id) is not None
+                and (has_republisher_attribution(article.provider_name, article.canonical_url)
+                     or db.get(ArticleEnrichment, article.id) is not None)
             )
             upsert_article_tickers(
                 db,
@@ -405,7 +406,6 @@ def _merge_due_enrichment_retries(
     feed_url: str,
     prepared_entries: list[PreparedFeedEntry],
     now_utc: datetime,
-    issuer_baseline_required: bool,
     enrollment_cutoff: datetime | None,
 ) -> list[PreparedFeedEntry]:
     pending = prepare_feed_entries(
@@ -413,7 +413,7 @@ def _merge_due_enrichment_retries(
         now_utc,
         source_code=source.code,
     )
-    if issuer_baseline_required and enrollment_cutoff is not None:
+    if enrollment_cutoff is not None:
         pending = [
             item
             for item in pending
@@ -542,6 +542,7 @@ def ingest_feed(
     postcommit_enrichment_enabled: bool = True,
     issuer_feed_start: datetime | None = None,
     issuer_baseline_required: bool = False,
+    receipt_label: str | None = None,
     archive_reader_bodies: bool = False,
     fetch_max_attempts: int = 3,
     fetch_backoff_seconds: float = 1.0,
@@ -658,6 +659,11 @@ def ingest_feed(
                 prepared_entries = []
                 status = "issuer_baseline"
 
+            # Stamp actual RSS responses before merging queued page retries.
+            if receipt_label:
+                for item in prepared_entries:
+                    item.rss_receipt = (receipt_label, feed_received_at)
+
             if source.code in PAGE_FETCH_CONFIGS and status != "issuer_baseline":
                 prepared_entries = _merge_due_enrichment_retries(
                     db,
@@ -665,7 +671,6 @@ def ingest_feed(
                     feed_url=feed_url,
                     prepared_entries=prepared_entries,
                     now_utc=now_utc,
-                    issuer_baseline_required=issuer_baseline_required,
                     enrollment_cutoff=enrollment_cutoff,
                 )
 

@@ -8,6 +8,7 @@ export const STATIC_PROVIDER_OPTIONS = [
   "PR Newswire",
   "GlobeNewswire",
   "FinancialContent",
+  "MarketMinute",
   GENERAL_NEWS_PROVIDER,
 ]
 

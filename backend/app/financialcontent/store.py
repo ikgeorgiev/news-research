@@ -11,14 +11,17 @@ import uuid
 
 from app.financialcontent.catchup import published_next_page
 from app.financialcontent.health import diagnostic_error, diagnostic_headers
-from app.financialcontent.selection import candidate_reason
+from app.financialcontent.listings import GNW_ROUTE as FC_GNW_ROUTE
+from app.financialcontent.marketminute import GNW_ROUTE
+from app.financialcontent.selection import listing_candidate_reason
 
 _TERMINAL_HTTP_STATUSES = frozenset({301, 302, 303, 307, 308, 400, 401, 403, 404, 410})
 
 
 class Store:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, source_code: str = "financialcontent") -> None:
         self.path = Path(path).resolve()
+        self.source_code = source_code
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -101,6 +104,13 @@ class Store:
             if old and old[0] != "1":
                 raise ValueError("Unknown FC store schema")
             db.execute("INSERT OR IGNORE INTO fc_meta VALUES('schema', '1')")
+            if self.source_code == "marketminute":
+                db.execute("CREATE TABLE IF NOT EXISTS mm_gnw_listing "
+                           "(url TEXT PRIMARY KEY, issuer TEXT NOT NULL, excerpt TEXT NOT NULL, last_absent REAL)")
+                if "last_absent" not in {row["name"] for row in db.execute("PRAGMA table_info(mm_gnw_listing)")}:
+                    db.execute("ALTER TABLE mm_gnw_listing ADD COLUMN last_absent REAL")
+            elif self.source_code == "financialcontent":
+                db.execute("CREATE TABLE IF NOT EXISTS fc_gnw_observation (url TEXT PRIMARY KEY, last_absent REAL)")
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -239,7 +249,7 @@ class Store:
     ) -> dict[str, str] | None:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            if not db.execute("SELECT 1 FROM fc_meta WHERE key='seed_reviewed'").fetchone():
+            if self.source_code == "financialcontent" and not db.execute("SELECT 1 FROM fc_meta WHERE key='seed_reviewed'").fetchone():
                 return None
             if self._gate(db, now):
                 return None
@@ -313,7 +323,7 @@ class Store:
                     (max(now + 60, retry_until), route),
                 )
                 return 0
-            baseline = row["day"] != day or row["last_keys"] is None
+            baseline = row["last_keys"] is None or (self.source_code == "financialcontent" and row["day"] != day)
             previous = set(json.loads(row["last_keys"] or "[]"))
             last_absent = (
                 row["last_success"]
@@ -321,21 +331,25 @@ class Store:
                 else None
             )
             added = 0
+            if route == FC_GNW_ROUTE and baseline:
+                db.execute("INSERT OR IGNORE INTO fc_meta VALUES('gnw_live_started', ?)", (str(now),))
             for item in items:
-                unseen = (
-                    db.execute(
-                        "SELECT 1 FROM fc_seen WHERE route=? AND url=?",
-                        (route, item["url"]),
-                    ).fetchone()
-                    is None
-                )
-                db.execute(
+                unseen = db.execute(
                     "INSERT OR IGNORE INTO fc_seen VALUES(?, ?, ?, ?, ?)",
                     (route, item["url"], item["title"], now, int(baseline)),
-                )
+                ).rowcount
+                if unseen and self.source_code == "marketminute" and route == GNW_ROUTE:
+                    db.execute("INSERT INTO mm_gnw_listing(url,issuer,excerpt,last_absent) VALUES(?,?,?,?)",
+                               (item["url"], item.get("issuer") or "", item.get("excerpt") or "",
+                                last_absent if item["url"] not in previous else None))
                 if baseline or not unseen:
                     continue
-                reason = candidate_reason(item["title"], context)
+                if route == FC_GNW_ROUTE:
+                    db.execute("INSERT INTO fc_gnw_observation VALUES(?, ?)",
+                               (item["url"], last_absent if item["url"] not in previous else None))
+                reason = listing_candidate_reason(item, context)
+                if (self.source_code == "marketminute" or route == FC_GNW_ROUTE) and not reason:
+                    continue
                 state = "pending" if reason else "review"
                 # Exact publication time is unavailable until the body is validated.
                 inserted = db.execute(
@@ -528,7 +542,12 @@ class Store:
                 "UPDATE fc_candidate SET status='working', lease=? WHERE url=?",
                 (token, row["url"]),
             )
-            return {**dict(row), "lease": token}
+            result = {**dict(row), "lease": token}
+            if self.source_code == "marketminute" and row["route"] == GNW_ROUTE:
+                listing = db.execute("SELECT issuer,excerpt FROM mm_gnw_listing WHERE url=?", (row["url"],)).fetchone()
+                if listing:
+                    result.update(dict(listing))
+            return result
 
     def begin_body(self, item: Mapping[str, Any], now: float) -> bool:
         with self.connect() as db:

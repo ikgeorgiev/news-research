@@ -28,6 +28,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cef}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-cef_news}
       TICKERS_CSV_PATH: /app/data/cef_tickers.csv
       FINANCIALCONTENT_STATE_PATH: /app/data/financialcontent.sqlite
+      MARKETMINUTE_STATE_PATH: /app/data/marketminute.sqlite
       FREE_DISCOVERY_STATE_PATH: /app/data/free-discovery.sqlite
     volumes:
       - ./data:/app/data

@@ -25,10 +25,12 @@ from app.financialcontent.financialcontent_adapter import (
     ArticleUnavailable,
     InvalidArticle,
     fetch_article,
+    fetch_body,
     parse_article,
 )
 from app.financialcontent.health import listing_health
-from app.financialcontent.listings import REPUBLISHER_ROUTES, parse_republisher_index
+from app.financialcontent import financialcontent_gnw, globenewswire, marketminute, marketminute_gnw
+from app.financialcontent.listings import GNW_LISTING, GNW_ROUTE, REPUBLISHER_ROUTES, parse_republisher_index
 from app.financialcontent.store import Store
 from app.financialcontent.structured_body import build_reader_document, write_reader_archive
 from app.financialcontent.title_names import load_selection_context
@@ -80,7 +82,10 @@ async def fetch_listing(
     *,
     catchup: bool = False,
 ) -> tuple[int, dict[str, str], bytes]:
-    if not (is_second_page(url) if catchup else url in REPUBLISHER_ROUTES.values()):
+    allowed = is_second_page(url) if catchup else url in (
+        *REPUBLISHER_ROUTES.values(), GNW_LISTING, marketminute.LISTING, marketminute.GNW_LISTING
+    )
+    if not allowed:
         raise ValueError("Only the reviewed published listings are allowed")
 
     async def read() -> tuple[int, dict[str, str], bytes]:
@@ -110,6 +115,8 @@ def validate_recent(entry: dict[str, Any], now: float) -> None:
 
 
 class FinancialContentWorker:
+    source_code = "financialcontent"
+
     def __init__(
         self,
         settings: Settings,
@@ -124,12 +131,12 @@ class FinancialContentWorker:
         self.state: dict[str, Any] = {"status": "disabled", "production": True}
 
     def start(self) -> None:
-        if not (self.settings.scheduler_enabled and self.settings.source_enable_financialcontent):
+        if not (self.settings.scheduler_enabled and getattr(self.settings, f"source_enable_{self.source_code}", False)):
             return
         if self.thread and self.thread.is_alive():
             return
         self.stop_event.clear()
-        self.thread = threading.Thread(target=self._thread_main, name="financialcontent", daemon=True)
+        self.thread = threading.Thread(target=self._thread_main, name=self.source_code, daemon=True)
         self.thread.start()
 
     def stop(self) -> None:
@@ -137,29 +144,36 @@ class FinancialContentWorker:
         if self.thread:
             self.thread.join(timeout=35)
             if self.thread.is_alive():
-                logger.error("FinancialContent worker did not finish its bounded shutdown")
+                logger.error("%s worker did not finish its bounded shutdown", self.source_code)
 
     def snapshot(self) -> dict[str, Any]:
         return dict(self.state)
 
     def enabled_routes(self, now: datetime | None = None) -> dict[str, str]:
-        return dict(REPUBLISHER_ROUTES)
+        routes = dict(REPUBLISHER_ROUTES)
+        if getattr(self.settings, "source_enable_financialcontent_gnw", False):
+            routes[GNW_ROUTE] = GNW_LISTING
+        return routes
+
+    def session(self, now: datetime) -> tuple[bool, str, datetime | None]:
+        return session_window(now)
 
     def _thread_main(self) -> None:
-        lock = singleton_lock(str(self.settings.financialcontent_state_path) + ".lock")
+        path = getattr(self.settings, f"{self.source_code}_state_path")
+        lock = singleton_lock(str(path) + ".lock")
         if lock is None:
             self.state = {"status": "already_owned", "production": True}
             return
         try:
-            self.store = Store(self.settings.financialcontent_state_path)
-            if not self.store.inspect()["seed_reviewed"]:
+            self.store = Store(path, source_code=self.source_code)
+            if self.source_code == "financialcontent" and not self.store.inspect()["seed_reviewed"]:
                 self.state = {"status": "needs_control_import", "production": True}
                 return
             self.store.recover_owned_work()
             asyncio.run(self._run())
         except Exception as exc:
             self.state = {"status": "failed", "error": type(exc).__name__, "production": True}
-            logger.exception("FinancialContent worker failed; retained state needs review")
+            logger.exception("%s worker failed", self.source_code)
         finally:
             lock.close()
 
@@ -168,8 +182,15 @@ class FinancialContentWorker:
         with self.factory() as db:
             if db.get_bind().dialect.name == "postgresql":
                 db.execute(text("SET LOCAL statement_timeout='5s'"))
-            row = db.scalar(select(Source).where(Source.code == "financialcontent"))
+            row = db.scalar(select(Source).where(Source.code == self.source_code))
             return row is not None and row.enabled
+
+    def selection_context(self):
+        assert self.factory is not None
+        with self.factory() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET LOCAL statement_timeout='5s'"))
+            return load_selection_context(db)
 
     async def _run(self) -> None:
         self.source_enabled = False
@@ -188,18 +209,14 @@ class FinancialContentWorker:
         assert self.store is not None
         while not self.stop_event.is_set():
             now = datetime.now(timezone.utc)
-            active, day, cutoff = session_window(now)
+            active, day, cutoff = self.session(now)
             if active and time.time() - refreshed >= 30:
                 self.source_enabled = self._enabled_source()
-                assert self.factory is not None
-                with self.factory() as db:
-                    if db.get_bind().dialect.name == "postgresql":
-                        db.execute(text("SET LOCAL statement_timeout='5s'"))
-                    context = load_selection_context(db)
+                context = self.selection_context()
                 refreshed = time.time()
             if active and self.source_enabled and context is not None and client is not None:
                 for route, url in self.enabled_routes(now).items():
-                    if self.stop_event.is_set() or not session_window(datetime.now(timezone.utc))[0]:
+                    if self.stop_event.is_set() or not self.session(datetime.now(timezone.utc))[0]:
                         break
                     interval = 30 if route == "financialcontent-bw-index" else 60
                     await self.poll_listing(client, route, url, day, interval, context)
@@ -220,7 +237,7 @@ class FinancialContentWorker:
                 "production": True,
                 "day": day,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
-                "next_cutoff": cutoff.isoformat(),
+                "next_cutoff": cutoff.isoformat() if cutoff else None,
                 "queue": controls["counts"],
                 "catchup": controls["catchup"],
                 "listing_health": listing_health(
@@ -254,7 +271,7 @@ class FinancialContentWorker:
         try:
             status, metadata, content = await fetch_listing(client, url, headers)
             if status == 200:
-                items = parse_republisher_index(content, route, lambda value: value)
+                items = self.parse_index(content, route)
         except Exception as exc:
             error = type(exc).__name__
         received = time.time()
@@ -273,14 +290,21 @@ class FinancialContentWorker:
             headers=metadata,
             retry_until=retry_until,
             error=error,
-            html=content.decode("utf-8", errors="replace") if content else None,
+            html=content.decode("utf-8", errors="replace") if content and route == "financialcontent-bw-index" else None,
         )
-        if not self.stop_event.is_set() and session_window(datetime.now(timezone.utc))[0]:
+        if route != "financialcontent-bw-index":
+            return
+        if not self.stop_event.is_set() and self.session(datetime.now(timezone.utc))[0]:
             job = self.store.claim_catchup(received, time.time())
             if job:
                 await self.poll_catchup(client, job)
         else:
             self.store.cancel_unstarted_catchup(received)
+
+    def parse_index(self, content: bytes, route: str) -> list[dict]:
+        if route == GNW_ROUTE:
+            return financialcontent_gnw.parse_index(content)
+        return parse_republisher_index(content, route, lambda value: value)
 
     async def poll_catchup(self, client: httpx.AsyncClient, job: dict[str, Any]) -> None:
         assert self.store is not None
@@ -312,7 +336,7 @@ class FinancialContentWorker:
     async def _delivery_loop(self, client: httpx.AsyncClient) -> None:
         assert self.store is not None
         while not self.stop_event.is_set():
-            active, _, _ = session_window(datetime.now(timezone.utc))
+            active, _, _ = self.session(datetime.now(timezone.utc))
             if active and self.source_enabled:
                 item = self.store.claim_body(time.time(), allowed_routes=self.enabled_routes())
                 if item:
@@ -328,27 +352,37 @@ class FinancialContentWorker:
             else:
                 if not self.store.begin_body(item, time.time()):
                     return
-                body = await fetch_article(client, item["url"])
-                received = time.time()
-                entry = parse_article(body, article_url=item["url"], expected_title=item["title"])
+                entry, received = await self.fetch_entry(client, item)
                 validate_recent(entry, received)
-                try:
-                    entry["_reader_document"] = build_reader_document(body, entry)
-                except Exception as exc:
-                    entry["_reader_error"] = type(exc).__name__
                 if not self.store.save_body(item, entry, received):
                     raise RuntimeError("Body lease changed")
             validate_recent(entry, time.time())
+            if item["route"] in {GNW_ROUTE, marketminute.GNW_ROUTE} and not entry.get("_gnw_confirmation"):
+                if "_gnw_evidence" not in entry:
+                    raise InvalidArticle("GlobeNewswire release evidence is missing")
+                if not entry["_page_ticker_hits"]:
+                    self.store.finish_body(item, "unmapped")
+                    return
+                verified = await asyncio.to_thread(globenewswire.resolve, entry, self.factory)
+                if verified is None:
+                    now = time.time()
+                    delay = min(300, max(15, (now - item["observed"]) / 6))
+                    self.store.finish_body(item, "ready", due=now + delay, error="Waiting for corroborating GlobeNewswire original")
+                    return
+                entry = verified
+                if not self.store.save_body(item, entry, received):
+                    raise RuntimeError("Body lease changed before GlobeNewswire delivery")
             # Stop requests early enough to finish one bounded DB transaction by cutoff.
             result = deliver(
                 self.factory,
                 entry,
+                source_code=self.source_code,
                 listing_seen_at=datetime.fromtimestamp(item["observed"], timezone.utc).isoformat(),
                 body_received_at=datetime.fromtimestamp(received, timezone.utc).isoformat(),
             )
             # A display archive failure must never replay a committed delivery.
             self.store.finish_body(item, "done" if result["article_id"] else "unmapped", result=result)
-            if result["article_id"]:
+            if result["article_id"] and self.source_code == "financialcontent":
                 try:
                     archive_status = write_reader_archive(
                         self.factory,
@@ -362,7 +396,7 @@ class FinancialContentWorker:
                         "UPDATE fc_candidate SET archive_status=? WHERE url=?",
                         (archive_status, item["url"]),
                     )
-            logger.info("financialcontent_delivery %s", json.dumps(result, sort_keys=True))
+            logger.info("%s_delivery %s", self.source_code, json.dumps(result, sort_keys=True))
         except ArticleUnavailable as exc:
             now = datetime.now(timezone.utc)
             retry_until = (
@@ -383,3 +417,46 @@ class FinancialContentWorker:
             self.store.finish_body(item, "identity_review", error=str(exc))
         except Exception as exc:
             self.store.fail_body(item, time.time(), error=type(exc).__name__)
+
+    async def fetch_entry(self, client: httpx.AsyncClient, item: dict) -> tuple[dict, float]:
+        if item["route"] == GNW_ROUTE:
+            url = item["url"]
+            if financialcontent_gnw.article_url(url) != url:
+                raise InvalidArticle("Unexpected FinancialContent GlobeNewswire article URL")
+            body = await fetch_body(client, url)
+            received = time.time()
+            return financialcontent_gnw.prepare(body, item, self.selection_context()), received
+        body = await fetch_article(client, item["url"])
+        received = time.time()
+        entry = parse_article(body, article_url=item["url"], expected_title=item["title"])
+        try:
+            entry["_reader_document"] = build_reader_document(body, entry)
+        except Exception as exc:
+            entry["_reader_error"] = type(exc).__name__
+        return entry, received
+
+
+class MarketMinuteWorker(FinancialContentWorker):
+    source_code = "marketminute"
+
+    def enabled_routes(self, now: datetime | None = None) -> dict[str, str]:
+        routes = {marketminute.ROUTE: marketminute.LISTING}
+        if getattr(self.settings, "source_enable_marketminute_gnw", False):
+            routes[marketminute.GNW_ROUTE] = marketminute.GNW_LISTING
+        return routes
+
+    def session(self, now: datetime) -> tuple[bool, str, None]:
+        return True, now.astimezone(ZoneInfo("Europe/Kyiv")).date().isoformat(), None
+
+    def parse_index(self, content: bytes, route: str) -> list[dict]:
+        return marketminute.parse_index(content, route)
+
+    async def fetch_entry(self, client: httpx.AsyncClient, item: dict) -> tuple[dict, float]:
+        url = item["url"]
+        if marketminute.article_url(url, item["route"]) != url:
+            raise InvalidArticle("Unexpected MarketMinute article URL")
+        body = await fetch_body(client, url)
+        received = time.time()
+        if item["route"] == marketminute.GNW_ROUTE:
+            return marketminute_gnw.prepare(body, item, self.selection_context()), received
+        return marketminute.parse_entry(body, url, item["title"], self.selection_context()), received

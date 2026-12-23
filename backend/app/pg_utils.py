@@ -23,9 +23,9 @@ def hash_hex_to_signed_bigint(value: str) -> int:
     return raw
 
 
-def acquire_article_dedupe_locks(db: Session, url_hash: str, title_hash: str) -> None:
+def acquire_article_dedupe_locks(db: Session, url_hash: str, title_hash: str, *other_hashes: str) -> None:
     bind = db.get_bind()
     if bind is None or bind.dialect.name != "postgresql":
         return
-    for key in sorted({hash_hex_to_signed_bigint(url_hash), hash_hex_to_signed_bigint(title_hash)}):
+    for key in sorted({hash_hex_to_signed_bigint(value) for value in (url_hash, title_hash, *other_hashes)}):
         db.execute(select(func.pg_advisory_xact_lock(key)))
