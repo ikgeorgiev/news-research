@@ -589,6 +589,13 @@ def extract_entry_tickers(
                 for phrase in profile.fund_title_phrases
                 if f" {phrase} " in title_text_normalized
             ]
+            # A short name must open the headline or follow "The". Anywhere else,
+            # the words before it can belong to a different fund's longer name.
+            matched_phrases.extend(
+                name
+                for name in profile.fund_legal_names
+                if title_text_normalized.startswith(f" {name} ") or f" the {name} " in title_text_normalized
+            )
             if matched_phrases:
                 fund_name_matches.append(
                     (upper, max(matched_phrases, key=lambda phrase: (len(phrase.split()), len(phrase))))
