@@ -66,6 +66,14 @@ from app.sources import (
     get_effective_source_policy,
     is_source_article_url,
 )
+from app.settled_entries import (
+    entry_fingerprint,
+    is_recorded,
+    recall_settled_entries,
+    remember_settled_entries,
+    settle_entry,
+    split_settled_entries,
+)
 from app.sse import notify_new_articles
 from app.ticker_context import SymbolKeywordProfile
 from app.ticker_extraction import (
@@ -77,7 +85,7 @@ from app.ticker_extraction import (
     source_page_fetch_requires_network,
     verified_ticker_hits,
 )
-from app.utils import clean_summary_text, sha256_str, to_utc
+from app.utils import clean_summary_text, parse_datetime, sha256_str, to_utc
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +369,8 @@ def process_single_entry(
         )
         result.persisted_raw = True
         result.has_article = article is not None
+        if article is None and enrichment_retry is not None:
+            result.page_retry_at = parse_datetime(enrichment_retry.get("next_retry_at"))
         result.raw_guid = prepared.raw_guid
         result.raw_pair = (prepared.raw_link, prepared.raw_pub_date)
 
@@ -679,6 +689,25 @@ def ingest_feed(
                 source_id=source.id,
                 prepared_entries=prepared_entries,
             )
+            # Anything here that changes can give the same item a different result.
+            settled_context = (
+                frozenset(known_symbols),
+                dict(symbol_to_id),
+                dict(symbol_keywords or {}),
+                persistence_policy_override,
+                source_name,
+                receipt_label,
+            )
+            prepared_entries, settled_entries = split_settled_entries(
+                db,
+                prepared_entries=prepared_entries,
+                settled=recall_settled_entries(
+                    db, source_id=source.id, feed_url=feed_url, context=settled_context,
+                ),
+                recorded_guids=recorded_guids,
+                recorded_pairs=recorded_pairs,
+                now=now_utc,
+            )
 
             provider_name = clamp_label(source.name)
             page_config = PAGE_FETCH_CONFIGS.get(source.code)
@@ -707,6 +736,7 @@ def ingest_feed(
                 )
 
             for prepared in prepared_entries:
+                was_recorded = is_recorded(prepared, recorded_guids, recorded_pairs)
                 is_pending_work = "_enrichment_queued_at" in prepared.entry
                 page_fetch_requires_network = False
                 effective_page_config = page_config
@@ -781,6 +811,11 @@ def ingest_feed(
                 db.commit()
                 commit_finished = time.perf_counter()
                 committed_at = datetime.now(timezone.utc)
+                settled_entry = settle_entry(
+                    prepared, entry_result, was_recorded=was_recorded, now=committed_at,
+                )
+                if settled_entry is not None:
+                    settled_entries[entry_fingerprint(prepared)] = settled_entry
                 if entry_result.persisted_raw:
                     if entry_result.created_article:
                         committed_items_inserted += 1
@@ -836,6 +871,10 @@ def ingest_feed(
             feed_state = _get_or_create_feed_poll_state(db, feed_url)
             _update_feed_http_cache(feed_state, response)
             _reset_feed_failure_backoff(feed_state)
+            if status_code != 304:
+                remember_settled_entries(
+                    db, source_id=source.id, feed_url=feed_url, context=settled_context, entries=settled_entries,
+                )
             if issuer_feed_start is not None:
                 feed_state.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=60)
     except Exception as exc:

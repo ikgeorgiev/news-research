@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
+from app.database import get_engine_kwargs
 from app.models import RawFeedItem, Source
 from app.raw_feed_items import _upsert_raw_feed_item
 
@@ -15,6 +16,15 @@ def postgres_engine(disposable_postgres_url):
     engine = create_engine(disposable_postgres_url, pool_pre_ping=True)
     try:
         yield engine
+    finally:
+        engine.dispose()
+
+
+def test_app_connections_run_queries_without_jit(disposable_postgres_url):
+    engine = create_engine(disposable_postgres_url, **get_engine_kwargs(disposable_postgres_url))
+    try:
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("SHOW jit").scalar() == "off"
     finally:
         engine.dispose()
 

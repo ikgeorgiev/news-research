@@ -40,6 +40,7 @@ class EntryResult:
     raw_guid: str | None = None
     raw_pair: tuple[str, datetime | None] | None = None
     reader_body: dict | None = None
+    page_retry_at: datetime | None = None
 
 
 @dataclass(slots=True)

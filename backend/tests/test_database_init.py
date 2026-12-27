@@ -123,6 +123,12 @@ def test_get_engine_kwargs_adds_pool_settings_for_postgresql(monkeypatch):
         "pool_size": 12,
         "max_overflow": 34,
         "pool_timeout": 56.0,
+        "connect_args": {"options": "-c jit=off"},
+    }
+    # Options in the URL still apply, and come last so they can override ours.
+    configured = "postgresql+psycopg://example/db?options=-c%20statement_timeout%3D5000"
+    assert database.get_engine_kwargs(configured)["connect_args"] == {
+        "options": "-c jit=off -c statement_timeout=5000",
     }
 
 
