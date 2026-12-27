@@ -131,6 +131,9 @@ Edit `data/cef_tickers.csv` (`ticker,fund_name,sponsor,active,validation_keyword
 # Backend unit & SQLite tests (from backend/)
 .\.venv\Scripts\python.exe -m pytest -q tests
 
+# News timing tools (from backend/)
+$env:DATABASE_URL = "sqlite:///:memory:"; .\.venv\Scripts\python.exe -m pytest -q ..\tools; Remove-Item Env:DATABASE_URL
+
 # Frontend tests & production build (from frontend/)
 npm ci
 npm test

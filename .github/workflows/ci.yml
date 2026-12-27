@@ -29,10 +29,15 @@ jobs:
         run: pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Lint backend code
-        run: ruff check app scripts tests
+        run: ruff check app scripts tests ../tools
 
       - name: Run backend tests
         run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=78
+
+      - name: Run timing tool tests
+        env:
+          DATABASE_URL: "sqlite:///:memory:"
+        run: python -m pytest -q ../tools
 
   backend-postgres:
     name: Backend Tests (Postgres)
