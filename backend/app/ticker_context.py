@@ -106,6 +106,7 @@ class SymbolKeywordProfile:
     timezone_safe_terms: frozenset[str] = frozenset()
     timezone_safe_phrases: frozenset[str] = frozenset()
     reviewed_table_names: frozenset[str] = frozenset()
+    fund_legal_names: frozenset[str] = frozenset()
 
     def __contains__(self, item: object) -> bool:
         return item in self.all_keywords
@@ -133,6 +134,7 @@ class SymbolKeywordProfile:
                 and self.timezone_safe_terms == other.timezone_safe_terms
                 and self.timezone_safe_phrases == other.timezone_safe_phrases
                 and self.reviewed_table_names == other.reviewed_table_names
+                and self.fund_legal_names == other.fund_legal_names
             )
         if isinstance(other, (set, frozenset)):
             return self.all_keywords == frozenset(other)
@@ -168,6 +170,7 @@ def _profile_from_keyword_groups(
     fund_title_phrases: AbstractSet[str] | None = None,
     override_keywords: AbstractSet[str] | None = None,
     reviewed_table_names: AbstractSet[str] | None = None,
+    fund_legal_names: AbstractSet[str] | None = None,
 ) -> SymbolKeywordProfile:
     fund_title_phrases_frozen = frozenset(fund_title_phrases or ())
     if override_keywords is not None:
@@ -180,6 +183,7 @@ def _profile_from_keyword_groups(
             all_keywords=override,
             timezone_safe_terms=override_terms,
             timezone_safe_phrases=_timezone_safe_phrases(override_phrases),
+            fund_legal_names=frozenset(fund_legal_names or ()),
         )
 
     fund_terms_frozen = frozenset(fund_terms or ())
@@ -200,6 +204,7 @@ def _profile_from_keyword_groups(
         timezone_safe_terms=all_terms,
         timezone_safe_phrases=_timezone_safe_phrases(all_phrases),
         reviewed_table_names=frozenset(reviewed_table_names or ()),
+        fund_legal_names=frozenset(fund_legal_names or ()),
     )
 
 
@@ -261,15 +266,19 @@ def _normalize_validation_keywords(raw_value: str | None) -> frozenset[str]:
 
 
 _FUND_TITLE_WORD_REPLACEMENTS = {
+    "co": "company",
     "fd": "fund",
     "grd": "grade",
     "invstm": "investment",
     "opps": "opportunities",
     "opp": "opportunity",
+    "strats": "strategies",
     "tr": "trust",
 }
 _FUND_TITLE_CORPORATE_SUFFIXES = frozenset({"inc", "llc", "ltd", "plc"})
 _FUND_TITLE_GENERIC_TRAILING_WORDS = frozenset({"fund", "trust"})
+# "v" and "x" are left out: "v" also separates the parties in lawsuit headlines.
+FUND_SERIES_NUMBERS = ("ii", "iii", "iv", "vi", "vii", "viii")
 
 
 def _normalize_fund_title_phrase(raw_value: str | None) -> str:
@@ -277,7 +286,12 @@ def _normalize_fund_title_phrase(raw_value: str | None) -> str:
         return ""
     words = re.findall(r"[a-z0-9]+", raw_value.lower())
     expanded = [_FUND_TITLE_WORD_REPLACEMENTS.get(word, word) for word in words]
-    return " ".join(expanded).strip()
+    # "High Income Fund II" and the registry's "High Income II" are the same name.
+    return " ".join(
+        word
+        for word, following in zip(expanded, [*expanded[1:], ""], strict=True)
+        if not (word in _FUND_TITLE_GENERIC_TRAILING_WORDS and following in FUND_SERIES_NUMBERS)
+    )
 
 
 def _fund_title_phrase_variants(fund_name: str | None) -> frozenset[str]:
@@ -303,6 +317,26 @@ def _fund_title_phrase_variants(fund_name: str | None) -> frozenset[str]:
     )
 
 
+_FUND_LEGAL_SUFFIXES = ("inc", "ltd", "corp", "corporation")
+
+
+def _short_fund_legal_names(fund_name: str | None) -> frozenset[str]:
+    """Complete legal names for a fund whose two-word name is too short to match alone.
+
+    "Korea Fund" also occurs inside other funds' names, but "Korea Fund, Inc." is
+    one entity. The registry often drops the type word ("New Germany"), so accept
+    the name with either one. Callers must also check where the name begins.
+    """
+    words = _normalize_fund_title_phrase(fund_name).split()
+    while words and words[-1] in (*_FUND_TITLE_CORPORATE_SUFFIXES, *_FUND_LEGAL_SUFFIXES):
+        words.pop()
+    if len(words) != 2:
+        return frozenset()
+    name = " ".join(words)
+    names = [name] if words[-1] in _FUND_TITLE_GENERIC_TRAILING_WORDS else [name, f"{name} fund", f"{name} trust"]
+    return frozenset(f"{base} {suffix}" for base in names for suffix in _FUND_LEGAL_SUFFIXES)
+
+
 # The issuer identifies these two funds by their Franklin names. Their active
 # registry rows still use the older Putnam names (BW 20260731601239).
 _FRANKLIN_ANNOUNCEMENT_NAMES = {
@@ -322,9 +356,9 @@ def _reviewed_announcement_phrases(symbol, fund_name, sponsor, ticker_rows):
         for other in ticker_rows
     ):
         return frozenset()
-    # Require the complete subject immediately followed by the issuer verb.
+    # Require the complete subject immediately followed by an issuer verb.
     # A similarly named series or a partial municipal-fund name cannot qualify.
-    return frozenset({f"{phrase} announces"})
+    return frozenset(f"{phrase} {verb}" for verb in ("announces", "commences", "declares"))
 
 
 def _build_symbol_keywords(
@@ -342,7 +376,8 @@ def _build_symbol_keywords(
         if override_keywords:
             result[symbol.upper()] = _profile_from_keyword_groups(
                 fund_title_phrases=_fund_title_phrase_variants(fund_name),
-                override_keywords=override_keywords
+                override_keywords=override_keywords,
+                fund_legal_names=_short_fund_legal_names(fund_name),
             )
             continue
 
@@ -427,6 +462,7 @@ def _build_symbol_keywords(
                 | _reviewed_announcement_phrases(symbol.upper(), fund_name, sponsor, ticker_rows)
             ),
             reviewed_table_names=reviewed_table_names(symbol.upper(), fund_name, sponsor),
+            fund_legal_names=_short_fund_legal_names(fund_name),
         )
     return result
 

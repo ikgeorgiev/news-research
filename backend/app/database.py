@@ -1,7 +1,7 @@
 from collections.abc import Generator
 from functools import lru_cache
 
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -10,6 +10,14 @@ from app.config import get_settings
 
 class Base(DeclarativeBase):
     pass
+
+
+def _postgres_options(url: URL) -> str:
+    # The feed queries finish in milliseconds, but their estimated cost makes
+    # PostgreSQL compile them first, which takes several times longer than running
+    # them. connect_args replace URL parameters, so keep any options set there.
+    configured = url.query.get("options", ())
+    return " ".join(["-c jit=off", *([configured] if isinstance(configured, str) else configured)])
 
 
 def get_engine_kwargs(database_url: str | None = None) -> dict[str, object]:
@@ -23,6 +31,8 @@ def get_engine_kwargs(database_url: str | None = None) -> dict[str, object]:
             max_overflow=settings.database_max_overflow,
             pool_timeout=settings.database_pool_timeout,
         )
+    if url.get_backend_name() == "postgresql":
+        engine_kwargs["connect_args"] = {"options": _postgres_options(url)}
 
     return engine_kwargs
 

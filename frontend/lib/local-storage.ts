@@ -19,7 +19,7 @@ export function persistValue(key: string, value: string): void {
   }
 }
 
-export function readValue<T>(key: string, parse: StorageValueParser<T>): T | null {
+function readValue<T>(key: string, parse: StorageValueParser<T>): T | null {
   const stored = localStorage.getItem(key)
   if (stored === null) return null
   return parse(stored)

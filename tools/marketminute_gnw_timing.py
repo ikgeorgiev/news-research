@@ -442,7 +442,7 @@ def main():
                 start, rows, gate = snapshot(state, capture)
                 if start is not None:
 
-                    def read_market(row):
+                    def read_market(row, gate=gate):
                         return market_evidence(row, transport, context, gate, bodies)
 
                     def check(row, item):

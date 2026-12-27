@@ -22,6 +22,7 @@ from app.sources import (
     get_effective_source_policy,
 )
 from app.ticker_context import (
+    FUND_SERIES_NUMBERS,
     SymbolKeywordProfile,
     _coerce_symbol_keyword_profile,
     _matching_validation_keywords,
@@ -548,6 +549,17 @@ def collect_segment_hits(
     return hits
 
 
+# A name is evidence even when the ticker is an ordinary word ("FUND").
+# Acronym and time-zone tickers need stronger evidence than a headline name.
+_NAME_MATCH_CLASSES = frozenset({SYMBOL_CLASS_NORMAL, SYMBOL_CLASS_COMMON_NOUN})
+_SERIES_SUFFIX = rf"(?:(?:fund|trust|inc) )*(?:{'|'.join(FUND_SERIES_NUMBERS)}) "
+
+
+def _names_this_fund(phrase: str, normalized_title: str) -> bool:
+    """Whether the name appears without a series number: "Income Fund II" is not "Income Fund"."""
+    return re.search(rf" {re.escape(phrase)} (?!{_SERIES_SUFFIX})", normalized_title) is not None
+
+
 def extract_entry_tickers(
     title: str,
     summary: str,
@@ -581,14 +593,22 @@ def extract_entry_tickers(
         fund_name_matches: list[tuple[str, str]] = []
         for symbol, raw_profile in symbol_keywords.items():
             upper = symbol.upper()
-            if upper not in known_symbols or symbol_class(upper) != SYMBOL_CLASS_NORMAL:
+            if upper not in known_symbols or symbol_class(upper) not in _NAME_MATCH_CLASSES:
                 continue
             profile = _coerce_symbol_keyword_profile(raw_profile)
             matched_phrases = [
                 phrase
                 for phrase in profile.fund_title_phrases
                 if f" {phrase} " in title_text_normalized
+                and _names_this_fund(phrase, title_text_normalized)
             ]
+            # A short name must open the headline or follow "The". Anywhere else,
+            # the words before it can belong to a different fund's longer name.
+            matched_phrases.extend(
+                name
+                for name in profile.fund_legal_names
+                if title_text_normalized.startswith(f" {name} ") or f" the {name} " in title_text_normalized
+            )
             if matched_phrases:
                 fund_name_matches.append(
                     (upper, max(matched_phrases, key=lambda phrase: (len(phrase.split()), len(phrase))))
@@ -602,12 +622,12 @@ def extract_entry_tickers(
             }
             if len(same_phrase_symbols) > 1:
                 continue
-            if any(
-                other_symbol != symbol
-                and other_phrase != phrase
-                and other_phrase.startswith(f"{phrase} ")
-                for other_symbol, other_phrase in fund_name_matches
-            ):
+            # Ignore a name that appears only as the start of another fund's longer name.
+            remaining = title_text_normalized
+            for other_symbol, other_phrase in fund_name_matches:
+                if other_symbol != symbol and other_phrase.startswith(f"{phrase} "):
+                    remaining = remaining.replace(f" {other_phrase} ", " | ")
+            if f" {phrase} " not in remaining:
                 continue
             add(symbol, "fund_name", CONFIDENCE_FUND_NAME)
 

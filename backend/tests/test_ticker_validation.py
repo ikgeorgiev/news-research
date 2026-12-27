@@ -594,6 +594,115 @@ def test_fund_name_headline_uses_longest_unique_match():
 
     assert hits == {"BMEZ": ("fund_name", 0.66)}
 
+SHORT_NAMED_FUNDS = [
+    (1, "KF", "Korea Fund", "JPMorgan Asset Management (Asia Pacific) Limited", None),
+    (2, "GF", "New Germany", "DWS", None),
+    (3, "SPE", "Special Opportunities", "Bulldog Investors LLP", None),
+    (4, "TY", "Tri-Continental", "Columbia Mgmt Investment Advisers, LLC", None),
+    (5, "PCM", "PCM Fund", "Pacific Investment Management Company, LLC", "pimco,pacific investment management"),
+    (6, "MXF", "Mexico Fund", "Impulsora Del Fondo Mexico, SC", None),
+]
+
+
+def _title_hits(title, rows=SHORT_NAMED_FUNDS):
+    return _extract_entry_tickers(
+        title, "", "https://example.com/story", "", {row[1] for row in rows},
+        symbol_keywords=_build_symbol_keywords(rows),
+    )
+
+
+@pytest.mark.parametrize(
+    ("symbol", "title"),
+    [
+        # Both arrived without "NYSE: KF" and were dropped (December 2026).
+        ("KF", "The Korea Fund, Inc. \u2013 Change to Ex-Dividend Date"),
+        ("KF", "The Korea Fund, Inc. \u2013 Further Change to Ex-Dividend Date"),
+        ("GF", "The European Equity Fund, Inc. and The New Germany Fund, Inc. Declare Distributions"),
+        ("SPE", "Special Opportunities Fund, Inc. Announces Tender Offer"),
+        ("TY", "Tri-Continental Corporation Declares Third Quarter Distribution"),
+        ("PCM", "PCM Fund, Inc. Announces Leadership Change"),
+        ("MXF", "THE MEXICO FUND, INC. PAYS DISTRIBUTION"),
+    ],
+)
+def test_short_fund_name_matches_as_a_complete_legal_name(symbol, title):
+    assert _title_hits(title) == {symbol: ("fund_name", 0.66)}
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "JPMorgan China Korea Fund, Inc. Declares Dividend",
+        "Apollo Special Opportunities Fund, Inc. Announces Tender Offer",
+        "The Korea Fund Management Corp. Opens Seoul Office",
+        "The Mexico Fund of Funds, Inc. Announces First Close",
+        "Korea fund managers turn bullish on chipmakers",
+        "New Germany budget rules divide coalition",
+        "Special opportunities for first-time buyers",
+    ],
+)
+def test_short_fund_name_inside_another_name_or_phrase_does_not_match(title):
+    assert _title_hits(title) == {}
+
+
+NUMBERED_FUNDS = [
+    (1, "PFL", "PIMCO Income Strategy", "Pacific Investment Management Company, LLC", None),
+    (2, "PFN", "PIMCO Income Strategy II", "Pacific Investment Management Company, LLC", None),
+    (3, "BRW", "Saba Capital Income & Opportunities Fund", "Saba Capital Management, L.P.", None),
+    (4, "HIO", "Western Asset High Income Opportunity", "Franklin Templeton Fund Adviser, LLC", None),
+    (5, "HIX", "Western Asset High Income II", "Franklin Templeton Fund Adviser, LLC", None),
+]
+
+
+@pytest.mark.parametrize(
+    ("title", "symbols"),
+    [
+        ("PIMCO Income Strategy Fund II Declares Dividend", {"PFN"}),
+        ("PIMCO Income Strategy Fund Declares Dividend", {"PFL"}),
+        ("PIMCO Income Strategy Fund and PIMCO Income Strategy Fund II Declare Dividends", {"PFL", "PFN"}),
+        ("Western Asset High Income Fund II Inc. Announces Results of Annual Meeting of Stockholders", {"HIX"}),
+        # The second Saba fund is missing from these rows, so nothing may match.
+        ("Saba Capital Income & Opportunities Fund II's Dividend Analysis", set()),
+        ("Saba Capital Income & Opportunities Fund, Inc. II Announces Meeting", set()),
+        ("Saba Capital Income & Opportunities Fund v. Example Trust Heads to Court", {"BRW"}),
+    ],
+)
+def test_numbered_funds_are_not_confused(title, symbols):
+    assert _title_hits(title, NUMBERED_FUNDS) == {symbol: ("fund_name", 0.66) for symbol in symbols}
+
+
+@pytest.mark.parametrize(
+    ("symbol", "fund_name", "title"),
+    [
+        (
+            "FINS",
+            "Angel Oak Financial Strats Income Term",
+            "Angel Oak Financial Strategies Income Term Trust Declares December 2026 Distribution",
+        ),
+        ("EIC", "Eagle Point Income Co Inc", "Eagle Point Income Company Inc. Q3 2026 Earnings Call Summary"),
+        (
+            "FUND",
+            "Sprott Focus Trust",
+            "Sprott Focus Trust, Inc. (Nasdaq-FUND) Declares Fourth Quarter Common Stock Distribution",
+        ),
+    ],
+)
+def test_registry_abbreviations_and_word_like_tickers_match_by_name(symbol, fund_name, title):
+    assert _title_hits(title, [(1, symbol, fund_name, None, None)])[symbol] == ("fund_name", 0.66)
+
+
+def test_short_legal_name_shared_by_two_funds_matches_neither():
+    rows = [(1, "KF", "Korea Fund", None, None), (2, "KFX", "Korea Fund, Inc.", None, None)]
+    assert _title_hits("The Korea Fund, Inc. Declares Dividend", rows) == {}
+
+
+def test_legal_names_count_as_a_ticker_registry_change():
+    [before], [after] = (
+        _build_symbol_keywords([(1, "KF", name, "JPMorgan", "korea")]).values()
+        for name in ("Korea", "Korea Fund")
+    )
+    assert before != after
+
+
 def test_paren_stopword_ticker_blocked_without_fund_name():
     """(USA) in an Occidental press release should NOT match."""
     known = {"USA"}

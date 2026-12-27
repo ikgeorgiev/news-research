@@ -17,12 +17,7 @@ from app.models import Article, PushSubscription
 from app.monitoring import record_push_delivery, record_push_delivery_duration, set_push_active_subscriptions
 from app.push_dispatcher import PushAlertDispatcher, push_dispatcher_is_active
 from app.push_scopes import (
-    ALL_SCOPE_KEY,
     MAX_PUSH_PLAINTEXT_BYTES,
-    NormalizedPushScopes,
-    NormalizedPushWatchlist,
-    PreparedSubscriptionDispatch,
-    PushScopeQuery,
     build_vapid_sub_claim,
     encode_push_payload,
     hash_manage_token,
@@ -44,14 +39,9 @@ except ImportError:  # pragma: no cover - guarded at runtime
     webpush = None
 
 __all__ = [
-    "ALL_SCOPE_KEY",
     "MAX_ERROR_TEXT_LEN",
     "MAX_PUSH_PLAINTEXT_BYTES",
-    "NormalizedPushScopes",
-    "NormalizedPushWatchlist",
-    "PreparedSubscriptionDispatch",
     "PushAlertDispatcher",
-    "PushScopeQuery",
     "SubscriptionOutcome",
     "WebPushException",
     "check_and_send_alerts",

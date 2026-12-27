@@ -1228,6 +1228,8 @@ def test_ingest_feed_businesswire_finance_retries_detached_raw_fallback(
     stub_feed_io,
     monkeypatch,
 ):
+    # The page was read and named no fund, so its next check is the periodic one.
+    monkeypatch.setattr("app.settled_entries.RECHECK_INTERVAL", timedelta(0))
     db = db_session
     source = seed_source(db)
     ticker = seed_ticker(db, symbol="UTF")

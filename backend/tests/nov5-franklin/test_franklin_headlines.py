@@ -106,6 +106,11 @@ def test_similar_titles_do_not_gain_a_fund(title):
     assert headline_matches(title).isdisjoint(FUND_NAMES)
 
 
+def test_tender_offer_launch_matches_the_reviewed_name():
+    title = 'Franklin Municipal Opportunities Trust Commences Issuer Tender Offer for Remarketed Preferred Shares'
+    assert headline_matches(title) == {'PMO'}
+
+
 @pytest.mark.parametrize('symbol', ['PMM', 'PMO'])
 @pytest.mark.parametrize('change', ['registry_name','sponsor','override','inactive'])
 def test_reviewed_identity_must_still_match(symbol, change):

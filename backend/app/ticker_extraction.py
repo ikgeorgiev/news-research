@@ -6,10 +6,7 @@ from app.constants import CONFIDENCE_TABLE_VALIDATED, MIN_PERSIST_CONFIDENCE
 from app.page_body_capture import retain_page_body
 from app.reviewed_table_rows import reviewed_aberdeen_table_symbols, reviewed_invesco_table_symbols
 from app.source_page_cache import (
-    SOURCE_PAGE_CACHE_MAX_ITEMS,
-    SOURCE_PAGE_CACHE_TTL_SECONDS,
     SOURCE_PAGE_FAILURE_CACHE_TTL_SECONDS,
-    SOURCE_PAGE_HEADERS,
     fetch_source_page_html,
     source_page_cache as _source_page_cache,
     source_page_cache_lock as _source_page_cache_lock,
@@ -27,40 +24,19 @@ from app.ticker_context import (
     _coerce_symbol_keyword_profile,
 )
 from app.ticker_scoring import (
-    AMBIGUOUS_ACRONYM_SYMBOLS,
-    COMMON_NOUN_SYMBOLS,
-    EVIDENCE_CHANNEL_BODY_PAREN,
     EVIDENCE_CHANNEL_BODY_TOKEN,
-    EVIDENCE_CHANNEL_PAREN,
     EVIDENCE_CHANNEL_SLUG_TOKEN,
     EVIDENCE_CHANNEL_TABLE_SYMBOL,
     EVIDENCE_CHANNEL_TITLE_SUMMARY_TOKEN,
-    EXCHANGE_GROUP_PATTERN,
-    EXCHANGE_GROUP_VALUE_PATTERN,
-    EXCHANGE_PATTERN,
-    FINANCE_INTENT_PATTERNS,
-    PAREN_SYMBOL_PATTERN,
-    STOPWORDS,
-    SYMBOL_CLASS_AMBIGUOUS_ACRONYM,
-    SYMBOL_CLASS_COMMON_NOUN,
-    SYMBOL_CLASS_NORMAL,
-    SYMBOL_CLASS_TIMEZONE_OVERLAP,
-    TIME_CONTEXT_AFTER_PATTERN,
-    TIME_CONTEXT_BEFORE_PATTERN,
-    TIMEZONE_ABBREVIATIONS,
-    TOKEN_PATTERN,
     CandidateEvidence,
     accept_candidate,
     collect_segment_hits,
     explicit_exchange_group_symbols,
     extract_entry_tickers,
     extract_table_symbol_contexts_from_html,
-    is_timezone_token_in_time_context,
     max_ticker_confidence,
     merge_ticker_hits,
-    parse_context_symbols,
     should_persist_entry,
-    symbol_class,
     verified_ticker_hits,
 )
 from app.utils import extract_article_body, html_to_plain_text, strip_noise_elements
@@ -222,54 +198,24 @@ def extract_source_html_tickers(
 # Legacy private aliases retained for existing unit-test imports/monkeypatches.
 _build_symbol_keywords = build_symbol_keywords
 _is_source_article_url = is_source_article_url
-_canonical_businesswire_article_url = canonical_businesswire_article_url
 _is_businesswire_article_url = is_businesswire_article_url
 _source_page_fetch_requires_network = source_page_fetch_requires_network
 _extract_table_symbol_contexts_from_html = extract_table_symbol_contexts_from_html
-_html_to_plain_text = html_to_plain_text
-_strip_noise_elements = strip_noise_elements
-_is_timezone_token_in_time_context = is_timezone_token_in_time_context
-_symbol_class = symbol_class
-_accept_candidate = accept_candidate
 _explicit_exchange_group_symbols = explicit_exchange_group_symbols
-_parse_context_symbols = parse_context_symbols
 _collect_segment_hits = collect_segment_hits
 _extract_entry_tickers = extract_entry_tickers
 _extract_source_fallback_tickers = extract_source_fallback_tickers
 _extract_source_html_tickers = extract_source_html_tickers
-_max_ticker_confidence = max_ticker_confidence
-_merge_ticker_hits = merge_ticker_hits
 _verified_ticker_hits = verified_ticker_hits
 _should_persist_entry = should_persist_entry
 
 __all__ = [
-    "AMBIGUOUS_ACRONYM_SYMBOLS",
-    "COMMON_NOUN_SYMBOLS",
     "CandidateEvidence",
-    "EVIDENCE_CHANNEL_BODY_PAREN",
     "EVIDENCE_CHANNEL_BODY_TOKEN",
-    "EVIDENCE_CHANNEL_PAREN",
     "EVIDENCE_CHANNEL_SLUG_TOKEN",
     "EVIDENCE_CHANNEL_TABLE_SYMBOL",
     "EVIDENCE_CHANNEL_TITLE_SUMMARY_TOKEN",
-    "EXCHANGE_GROUP_PATTERN",
-    "EXCHANGE_GROUP_VALUE_PATTERN",
-    "EXCHANGE_PATTERN",
-    "FINANCE_INTENT_PATTERNS",
-    "PAREN_SYMBOL_PATTERN",
-    "SOURCE_PAGE_CACHE_MAX_ITEMS",
-    "SOURCE_PAGE_CACHE_TTL_SECONDS",
     "SOURCE_PAGE_FAILURE_CACHE_TTL_SECONDS",
-    "SOURCE_PAGE_HEADERS",
-    "STOPWORDS",
-    "SYMBOL_CLASS_AMBIGUOUS_ACRONYM",
-    "SYMBOL_CLASS_COMMON_NOUN",
-    "SYMBOL_CLASS_NORMAL",
-    "SYMBOL_CLASS_TIMEZONE_OVERLAP",
-    "TIMEZONE_ABBREVIATIONS",
-    "TIME_CONTEXT_AFTER_PATTERN",
-    "TIME_CONTEXT_BEFORE_PATTERN",
-    "TOKEN_PATTERN",
     "_article_body_cache",
     "_extract_article_body",
     "_fetch_source_page_html",
@@ -288,12 +234,9 @@ __all__ = [
     "fetch_source_page_html",
     "is_businesswire_article_url",
     "is_source_article_url",
-    "is_timezone_token_in_time_context",
     "max_ticker_confidence",
     "merge_ticker_hits",
-    "parse_context_symbols",
     "should_persist_entry",
     "source_page_fetch_requires_network",
-    "symbol_class",
     "verified_ticker_hits",
 ]

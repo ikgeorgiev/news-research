@@ -15,7 +15,7 @@ from app.feed_runtime import (
     _get_feed_conditional_headers,
     _update_feed_http_cache,
 )
-from app.models import FeedPollState
+from app.models import FeedPollState, IngestionRun
 from tests.helpers import FakeRssResponse, call_ingest, seed_source
 
 
@@ -265,6 +265,8 @@ def test_ingest_feed_skips_when_feed_is_in_failure_backoff(db_session, monkeypat
 
     assert first["status"] == "failed"
     assert second["status"] == "skipped_backoff"
+    assert "Feed is in backoff until" in second["error"]
+    assert db.scalars(select(IngestionRun.status)).all() == ["failed"]
     assert calls["count"] == 1
     assert state is not None
     assert state.failure_count == 1

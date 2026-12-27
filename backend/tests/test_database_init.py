@@ -123,6 +123,12 @@ def test_get_engine_kwargs_adds_pool_settings_for_postgresql(monkeypatch):
         "pool_size": 12,
         "max_overflow": 34,
         "pool_timeout": 56.0,
+        "connect_args": {"options": "-c jit=off"},
+    }
+    # Options in the URL still apply, and come last so they can override ours.
+    configured = "postgresql+psycopg://example/db?options=-c%20statement_timeout%3D5000"
+    assert database.get_engine_kwargs(configured)["connect_args"] == {
+        "options": "-c jit=off -c statement_timeout=5000",
     }
 
 
@@ -528,6 +534,43 @@ def test_ingestion_run_time_index_upgrade_and_downgrade(scratch_dir: Path):
                    for idx in model_indexes)
 
         command.downgrade(config, "20261031_0004")
+        assert indexes() == original
+    finally:
+        engine.dispose()
+
+
+def test_redundant_index_removal_keeps_every_lookup_indexed(scratch_dir: Path):
+    database_url = f"sqlite:///{(scratch_dir / 'redundant-index.db').as_posix()}"
+    config = migrate._build_alembic_config(database_url)
+    engine = create_engine(database_url)
+
+    def indexes():
+        inspector = inspect(engine)
+        return {
+            idx["name"]: (table, idx["column_names"])
+            for table in inspector.get_table_names()
+            for idx in inspector.get_indexes(table)
+        }
+
+    try:
+        command.upgrade(config, "20261210_0007")
+        original = indexes()
+        command.upgrade(config, "20261227_0008")
+        current = indexes()
+
+        removed = set(original) - set(current)
+        assert len(removed) == 11 and set(current) < set(original)
+        inspector = inspect(engine)
+        for name in removed:
+            table, [column] = original[name]
+            leading = [columns[0] for owner, columns in current.values() if owner == table]
+            leading += [uq["column_names"][0] for uq in inspector.get_unique_constraints(table)]
+            leading += inspector.get_pk_constraint(table)["constrained_columns"][:1]
+            assert column in leading, name
+        model_indexes = {idx.name for table in database.Base.metadata.tables.values() for idx in table.indexes}
+        assert not removed & model_indexes
+
+        command.downgrade(config, "20261210_0007")
         assert indexes() == original
     finally:
         engine.dispose()

@@ -11,12 +11,12 @@ import { buildApiUrl } from "./api-base"
 const PUSH_MANAGE_TOKEN_KEY = "pushManageToken"
 const PUSH_DISABLE_CLEANUP_PENDING_KEY = "pushDisableCleanupPending"
 
-export type PushStatus = {
+type PushStatus = {
   supported: boolean
   subscribed: boolean
 }
 
-export type EnablePushResult = {
+type EnablePushResult = {
   permissionGranted: boolean
   pushActive: boolean
   reason?: string

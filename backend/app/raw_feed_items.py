@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
@@ -12,7 +12,7 @@ from sqlalchemy.sql.dml import Insert
 from app.models import Article, RawFeedItem
 from app.pg_utils import hash_hex_to_signed_bigint
 from app.release_matching import release_identity
-from app.utils import sha256_str, to_json_safe
+from app.utils import sha256_str, to_json_safe, to_utc
 
 if TYPE_CHECKING:
     from app.feed_entries import PreparedFeedEntry
@@ -26,6 +26,10 @@ try:
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 except ImportError:  # pragma: no cover - unavailable in some stripped environments
     sqlite_insert = None
+
+
+# Pruning works in days, so an unchanged row needs only an occasional new timestamp.
+SEEN_REFRESH_INTERVAL = timedelta(days=1)
 
 
 # ---------------------------------------------------------------------------
@@ -411,4 +415,6 @@ def _preserve_alt_feed_url(
         alt.append(feed_url)
         payload["_alt_feed_urls"] = sorted(set(alt))
         row.raw_payload_json = payload
-    row.fetched_at = datetime.now(timezone.utc)
+        row.fetched_at = datetime.now(timezone.utc)
+    elif to_utc(row.fetched_at) <= datetime.now(timezone.utc) - SEEN_REFRESH_INTERVAL:
+        row.fetched_at = datetime.now(timezone.utc)

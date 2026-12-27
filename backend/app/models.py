@@ -30,7 +30,7 @@ def utc_now() -> datetime:
 class Ticker(Base):
     __tablename__ = "tickers"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     symbol: Mapped[str] = mapped_column(String(16), unique=True, index=True)
     fund_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     sponsor: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -43,7 +43,7 @@ class Ticker(Base):
 class Source(Base):
     __tablename__ = "sources"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     code: Mapped[str] = mapped_column(String(32), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     base_url: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -53,7 +53,7 @@ class Source(Base):
 class FeedPollState(Base):
     __tablename__ = "feed_poll_state"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     feed_url: Mapped[str] = mapped_column(Text, nullable=False, unique=True, index=True)
     etag: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_modified: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -66,7 +66,7 @@ class FeedPollState(Base):
 class Article(Base):
     __tablename__ = "articles"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     canonical_url: Mapped[str] = mapped_column(Text, nullable=False)
     canonical_url_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     title: Mapped[str] = mapped_column(Text, nullable=False)
@@ -95,8 +95,8 @@ class ArticleTicker(Base):
     __tablename__ = "article_tickers"
     __table_args__ = (UniqueConstraint("article_id", "ticker_id", name="uq_article_ticker"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"), index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"))
     ticker_id: Mapped[int] = mapped_column(ForeignKey("tickers.id", ondelete="CASCADE"), index=True)
     match_type: Mapped[str] = mapped_column(String(32), default="token")
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
@@ -109,8 +109,8 @@ class ArticleTicker(Base):
 class RawFeedItem(Base):
     __tablename__ = "raw_feed_items"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
     article_id: Mapped[int | None] = mapped_column(ForeignKey("articles.id", ondelete="SET NULL"), index=True)
     feed_url: Mapped[str] = mapped_column(Text, nullable=False)
     raw_guid: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -156,8 +156,8 @@ class ArticleBody(Base):
 class IngestionRun(Base):
     __tablename__ = "ingestion_runs"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
     feed_url: Mapped[str] = mapped_column(Text, nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -195,7 +195,7 @@ class IngestionPollDaily(Base):
 class PushSubscription(Base):
     __tablename__ = "push_subscriptions"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     endpoint: Mapped[str] = mapped_column(Text, unique=True, index=True)
     key_p256dh: Mapped[str] = mapped_column(Text, nullable=False)
     key_auth: Mapped[str] = mapped_column(Text, nullable=False)
