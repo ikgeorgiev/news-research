@@ -42,14 +42,24 @@ MAX_LISTING_BYTES = 4 * 1024 * 1024
 REQUEST_SECONDS = 15
 
 
-def session_window(now: datetime) -> tuple[bool, str, datetime]:
-    """Production default: weekdays 10:00-24:00 Kyiv."""
+# 02:00 Kyiv is normally 7 PM in New York. Fund releases continue well past 5 PM there.
+LISTING_CLOSE_HOUR = 26
+
+
+def session_window(now: datetime, *, close_hour: int = 24) -> tuple[bool, str, datetime]:
+    """Weekday sessions from 10:00 Kyiv. One that closes after midnight keeps its opening date."""
     local = now.astimezone(ZoneInfo("Europe/Kyiv"))
-    cutoff = (
-        local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    ).astimezone(timezone.utc)
-    active = local.weekday() < 5 and local.hour >= 10 and now < cutoff - timedelta(seconds=30)
-    return active, local.date().isoformat(), cutoff
+    opening_day = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    after_midnight = local.hour < close_hour - 24
+    if after_midnight:
+        opening_day -= timedelta(days=1)
+    cutoff = (opening_day + timedelta(hours=close_hour)).astimezone(timezone.utc)
+    active = (
+        opening_day.weekday() < 5
+        and (after_midnight or local.hour >= 10)
+        and now < cutoff - timedelta(seconds=30)
+    )
+    return active, opening_day.date().isoformat(), cutoff
 
 
 def singleton_lock(path: str | Path) -> BufferedRandom | None:
@@ -156,7 +166,7 @@ class FinancialContentWorker:
         return routes
 
     def session(self, now: datetime) -> tuple[bool, str, datetime | None]:
-        return session_window(now)
+        return session_window(now, close_hour=LISTING_CLOSE_HOUR)
 
     def _thread_main(self) -> None:
         path = getattr(self.settings, f"{self.source_code}_state_path")

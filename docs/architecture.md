@@ -15,7 +15,7 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 
 ## Ticker Extraction, Enrichment & Retries
 
-- **Tiered extraction:** Matching combines context, exchange-qualified labels (including parenthesized exchange groups), parentheticals, inline fund tables, validated tokens, and confidence scoring against per-symbol validation keywords (auto-generated from sponsor brand + fund name, overridable in `data/cef_tickers.csv`). A fund name of three or more words can match a headline by itself. A two-word name such as "Korea Fund" matches only as a complete legal name ("Korea Fund, Inc.") that opens the headline or follows "The".
+- **Tiered extraction:** Matching combines context, exchange-qualified labels (including parenthesized exchange groups), parentheticals, inline fund tables, validated tokens, and confidence scoring against per-symbol validation keywords (auto-generated from sponsor brand + fund name, overridable in `data/cef_tickers.csv`). A fund name of three or more words can match a headline by itself. A two-word name such as "Korea Fund" matches only as a complete legal name ("Korea Fund, Inc.") that opens the headline or follows "The". Numbered funds stay separate, so "Income Strategy Fund II" never matches "Income Strategy Fund".
 - **Feed-first prioritization:** For sources with page fallback (Business Wire, PR Newswire, GlobeNewswire), entries with sufficient feed-level ticker evidence commit first before slower page lookups run.
 - **Body extraction cache:** Successful `trafilatura` extractions are cached by HTML digest (up to 128 entries / 16 MiB); changed HTML reparses and failed extractions remain retryable. Ticker validation still runs against current keywords on every call.
 - **Page-lookup budgets & pending retries:** Capped page lookups (e.g., Business Wire strict finance feed: 3 uncached lookups per poll; GlobeNewswire configurable via `GLOBENEWSWIRE_SOURCE_PAGE_MAX_FETCHES_PER_FEED`) retain retry state on the saved raw item when pages are unavailable or deferred. Up to three due retries per feed are reconsidered even on HTTP 304 or after items leave the feed, backing off from 1 minute to 1 hour. With at least two lookup slots, due retries leave one slot for unresolved current-feed items.
@@ -35,7 +35,7 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 ## Retention & Compaction
 
 - **Raw feed items:** Pruned in bounded batches (`RAW_FEED_RETENTION_DAYS`, `RAW_FEED_PRUNE_BATCH_SIZE`, `RAW_FEED_PRUNE_MAX_BATCHES`, `RAW_FEED_PRUNE_INTERVAL_SECONDS`).
-- **Routine poll compaction:** `INGESTION_RUN_DETAIL_DAYS` (default `2`) keeps individual `ingestion_runs` rows for today plus the preceding full UTC days, always retaining at least the 300 most recent runs. Older routine zero-insert polls and ordinary backoff skips are rolled up into `ingestion_poll_daily` per UTC day and source (up to 5,000 rows per maintenance pass). Failures, diagnostic notes, runs with inserts, issuer baselines, and unfinished runs keep their full rows. Query historical totals via `GET /api/v1/admin/ingest/daily?days=30`.
+- **Routine poll compaction:** `INGESTION_RUN_DETAIL_DAYS` (default `2`) keeps individual `ingestion_runs` rows for today plus the preceding full UTC days, always retaining at least the 300 most recent runs. A poll skipped because its feed is waiting out a delay saves no row. Older routine zero-insert polls are rolled up into `ingestion_poll_daily` per UTC day and source (up to 5,000 rows per maintenance pass). Failures, diagnostic notes, runs with inserts, issuer baselines, and unfinished runs keep their full rows. Query historical totals via `GET /api/v1/admin/ingest/daily?days=30`.
 
 ## Optional Discovery Workers
 
@@ -47,7 +47,7 @@ Run `python -m scripts.gnw_category_timing` from `backend` to compare the first 
 
 ### FinancialContent (`SOURCE_ENABLE_FINANCIALCONTENT`)
 
-- Opt-in production republisher worker (`backend/app/financialcontent/`) backed by `data/financialcontent.sqlite` (`FINANCIALCONTENT_STATE_PATH`) during weekday 10:00–24:00 Kyiv hours.
+- Opt-in production republisher worker (`backend/app/financialcontent/`) backed by `data/financialcontent.sqlite` (`FINANCIALCONTENT_STATE_PATH`) on weekdays from 10:00 to 02:00 Kyiv time (normally until 7 PM in New York).
 - Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines (a listing 404 is retried after 1, 2, 4 and 8 minutes and holds the route on the fifth in a row; this also applies to MarketMinute), validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `article_bodies`.
 
 With `SOURCE_ENABLE_FINANCIALCONTENT_GNW=true`, the worker also polls FinancialContent’s public GlobeNewswire listing every 60 seconds during its weekday session. Each session starts with a baseline. New candidates require fund ticker evidence from the release and a confirmed GlobeNewswire original. The first provider to deliver a verified release keeps attribution in the feed. A FinancialContent discovery displays **FinancialContent · GlobeNewswire**, opens the original publisher link, and uses the existing alert settings.

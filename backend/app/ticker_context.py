@@ -266,15 +266,19 @@ def _normalize_validation_keywords(raw_value: str | None) -> frozenset[str]:
 
 
 _FUND_TITLE_WORD_REPLACEMENTS = {
+    "co": "company",
     "fd": "fund",
     "grd": "grade",
     "invstm": "investment",
     "opps": "opportunities",
     "opp": "opportunity",
+    "strats": "strategies",
     "tr": "trust",
 }
 _FUND_TITLE_CORPORATE_SUFFIXES = frozenset({"inc", "llc", "ltd", "plc"})
 _FUND_TITLE_GENERIC_TRAILING_WORDS = frozenset({"fund", "trust"})
+# "v" and "x" are left out: "v" also separates the parties in lawsuit headlines.
+FUND_SERIES_NUMBERS = ("ii", "iii", "iv", "vi", "vii", "viii")
 
 
 def _normalize_fund_title_phrase(raw_value: str | None) -> str:
@@ -282,7 +286,12 @@ def _normalize_fund_title_phrase(raw_value: str | None) -> str:
         return ""
     words = re.findall(r"[a-z0-9]+", raw_value.lower())
     expanded = [_FUND_TITLE_WORD_REPLACEMENTS.get(word, word) for word in words]
-    return " ".join(expanded).strip()
+    # "High Income Fund II" and the registry's "High Income II" are the same name.
+    return " ".join(
+        word
+        for word, following in zip(expanded, [*expanded[1:], ""], strict=True)
+        if not (word in _FUND_TITLE_GENERIC_TRAILING_WORDS and following in FUND_SERIES_NUMBERS)
+    )
 
 
 def _fund_title_phrase_variants(fund_name: str | None) -> frozenset[str]:
@@ -347,9 +356,9 @@ def _reviewed_announcement_phrases(symbol, fund_name, sponsor, ticker_rows):
         for other in ticker_rows
     ):
         return frozenset()
-    # Require the complete subject immediately followed by the issuer verb.
+    # Require the complete subject immediately followed by an issuer verb.
     # A similarly named series or a partial municipal-fund name cannot qualify.
-    return frozenset({f"{phrase} announces"})
+    return frozenset(f"{phrase} {verb}" for verb in ("announces", "commences", "declares"))
 
 
 def _build_symbol_keywords(

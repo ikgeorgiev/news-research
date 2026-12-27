@@ -227,6 +227,20 @@ def test_production_hours_keep_cutoff_margin(when, active):
     assert runtime.session_window(datetime.fromisoformat(when))[0] is active
 
 
+@pytest.mark.parametrize('when, active, day', [
+    ('2026-11-09T07:59:59+00:00', False, '2026-11-09'),  # Monday 09:59 Kyiv
+    ('2026-11-09T22:30:00+00:00', True, '2026-11-09'),   # past midnight, still Monday's session
+    ('2026-11-09T23:59:29+00:00', True, '2026-11-09'),
+    ('2026-11-09T23:59:30+00:00', False, '2026-11-09'),
+    ('2026-11-10T00:00:00+00:00', False, '2026-11-10'),  # Tuesday 02:00 Kyiv
+    ('2026-11-13T23:00:00+00:00', True, '2026-11-13'),   # Friday's session on Saturday morning
+    ('2026-11-08T23:00:00+00:00', False, '2026-11-08'),  # Sunday has no session to continue
+])
+def test_listings_run_past_midnight_as_one_session(when, active, day):
+    worker = runtime.FinancialContentWorker(SimpleNamespace(), None)
+    assert worker.session(datetime.fromisoformat(when))[:2] == (active, day)
+
+
 def test_singleton_and_disabled_worker(tmp_path):
     path = tmp_path/'fc.lock'
     lock = runtime.singleton_lock(path)

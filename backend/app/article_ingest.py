@@ -566,6 +566,20 @@ def ingest_feed(
                 "error": None,
             }
 
+    feed_state = _get_or_create_feed_poll_state(db, feed_url)
+    backoff_until = feed_state.backoff_until
+    if backoff_until is not None and to_utc(backoff_until) > datetime.now(timezone.utc):
+        # The scheduler returns every few seconds, so a waiting feed does not get a run row.
+        return {
+            "source": source.code,
+            "feed_url": feed_url,
+            "status": "skipped_backoff",
+            "items_seen": 0,
+            "items_inserted": 0,
+            "notify_failed": False,
+            "error": f"Feed is in backoff until {to_utc(backoff_until).isoformat()}",
+        }
+
     run = IngestionRun(
         source_id=source.id,
         feed_url=feed_url,
@@ -582,286 +596,278 @@ def ingest_feed(
     status = "success"
     error_text: str | None = None
     entry_errors = 0
-    feed_state = _get_or_create_feed_poll_state(db, feed_url)
 
     try:
-        now_utc = datetime.now(timezone.utc)
-        backoff_until = feed_state.backoff_until
-        if backoff_until is not None and to_utc(backoff_until) > now_utc:
-            status = "skipped_backoff"
-            error_text = f"Feed is in backoff until {to_utc(backoff_until).isoformat()}"
-            committed_items_inserted = 0
+        conditional_headers = (
+            _get_feed_conditional_headers(feed_state)
+            if enable_conditional_get
+            else {}
+        )
+        if issuer_baseline_required and issuer_baseline_cutoff is None:
+            conditional_headers = {}
+        feed_fetch_timeout = (
+            feed_poll_timeout_seconds
+            if feed_poll_timeout_seconds is not None
+            else timeout_seconds
+        )
+        trace_source_code = source.code
+        fetch_started = time.perf_counter()
+        if issuer_feed_start is not None:
+            response = _fetch_issuer_feed(feed_url, feed_fetch_timeout, conditional_headers)
         else:
-            conditional_headers = (
-                _get_feed_conditional_headers(feed_state)
-                if enable_conditional_get
-                else {}
-            )
-            if issuer_baseline_required and issuer_baseline_cutoff is None:
-                conditional_headers = {}
-            feed_fetch_timeout = (
-                feed_poll_timeout_seconds
-                if feed_poll_timeout_seconds is not None
-                else timeout_seconds
-            )
-            trace_source_code = source.code
-            fetch_started = time.perf_counter()
-            if issuer_feed_start is not None:
-                response = _fetch_issuer_feed(feed_url, feed_fetch_timeout, conditional_headers)
-            else:
-                response = _fetch_feed_with_retries(
-                    feed_url=feed_url,
-                    timeout_seconds=feed_fetch_timeout,
-                    max_attempts=fetch_max_attempts,
-                    backoff_seconds=fetch_backoff_seconds,
-                    backoff_jitter_seconds=fetch_backoff_jitter_seconds,
-                    extra_headers=conditional_headers,
-                )
-            feed_received = time.perf_counter()
-            feed_received_at = datetime.now(timezone.utc)
-            status_code = int(getattr(response, "status_code", 200) or 200)
-            if issuer_baseline_required and issuer_baseline_cutoff is None and status_code != 200:
-                raise ValueError("A fresh full issuer response is required for the daily baseline")
-            source_name = clamp_label(article_source_name or source.name)
-            entries = []
-            if status_code != 304:
-                parsed = feedparser.parse(response.content)
-                entries = list(getattr(parsed, "entries", []) or [])
-                if issuer_feed_start is not None and (parsed.bozo or not parsed.feed.get("title")):
-                    raise ValueError("Unusable publisher feed")
-                feed_title = parsed.feed.get("title") if isinstance(parsed.feed, dict) else None
-                if source.code not in {"businesswire", "yahoo"} and feed_title:
-                    source_name = clamp_label(str(feed_title))
-                items_seen = len(entries)
-
-            now_utc = datetime.now(timezone.utc)
-            prepared_entries = prepare_feed_entries(
-                entries,
-                now_utc,
-                source_code=source.code,
-            )
-
-            enrollment_cutoff: datetime | None = None
-            if issuer_feed_start is not None:
-                enrollment_cutoff = max(issuer_feed_start, issuer_baseline_cutoff or issuer_feed_start)
-                prepared_entries = [
-                    item
-                    for item in prepared_entries
-                    if item.raw_pub_date is not None and item.raw_pub_date > enrollment_cutoff
-                ]
-
-            if issuer_baseline_required and issuer_baseline_cutoff is None:
-                prepared_entries = []
-                status = "issuer_baseline"
-
-            # Stamp actual RSS responses before merging queued page retries.
-            if receipt_label:
-                for item in prepared_entries:
-                    item.rss_receipt = (receipt_label, feed_received_at)
-
-            if source.code in PAGE_FETCH_CONFIGS and status != "issuer_baseline":
-                prepared_entries = _merge_due_enrichment_retries(
-                    db,
-                    source=source,
-                    feed_url=feed_url,
-                    prepared_entries=prepared_entries,
-                    now_utc=now_utc,
-                    enrollment_cutoff=enrollment_cutoff,
-                )
-
-            recorded_guids, recorded_pairs = _prefetch_recorded_raw_keys(
-                db,
-                source_id=source.id,
-                prepared_entries=prepared_entries,
-            )
-            # Anything here that changes can give the same item a different result.
-            settled_context = (
-                frozenset(known_symbols),
-                dict(symbol_to_id),
-                dict(symbol_keywords or {}),
-                persistence_policy_override,
-                source_name,
-                receipt_label,
-            )
-            prepared_entries, settled_entries = split_settled_entries(
-                db,
-                prepared_entries=prepared_entries,
-                settled=recall_settled_entries(
-                    db, source_id=source.id, feed_url=feed_url, context=settled_context,
-                ),
-                recorded_guids=recorded_guids,
-                recorded_pairs=recorded_pairs,
-                now=now_utc,
-            )
-
-            provider_name = clamp_label(source.name)
-            page_config = PAGE_FETCH_CONFIGS.get(source.code)
-            source_page_timeout_seconds = (
-                globenewswire_source_page_timeout_seconds
-                if source.code == "globenewswire"
-                else ingest_source_page_timeout_seconds
-            )
-            page_fetches_remaining, retry_fetches_remaining = _compute_page_fetch_budget(
-                source_code=source.code,
+            response = _fetch_feed_with_retries(
                 feed_url=feed_url,
-                persistence_policy_override=persistence_policy_override,
-                globenewswire_max=globenewswire_source_page_max_fetches_per_feed,
-                businesswire_max=businesswire_source_page_max_fetches_per_feed,
+                timeout_seconds=feed_fetch_timeout,
+                max_attempts=fetch_max_attempts,
+                backoff_seconds=fetch_backoff_seconds,
+                backoff_jitter_seconds=fetch_backoff_jitter_seconds,
+                extra_headers=conditional_headers,
+            )
+        feed_received = time.perf_counter()
+        feed_received_at = datetime.now(timezone.utc)
+        status_code = int(getattr(response, "status_code", 200) or 200)
+        if issuer_baseline_required and issuer_baseline_cutoff is None and status_code != 200:
+            raise ValueError("A fresh full issuer response is required for the daily baseline")
+        source_name = clamp_label(article_source_name or source.name)
+        entries = []
+        if status_code != 304:
+            parsed = feedparser.parse(response.content)
+            entries = list(getattr(parsed, "entries", []) or [])
+            if issuer_feed_start is not None and (parsed.bozo or not parsed.feed.get("title")):
+                raise ValueError("Unusable publisher feed")
+            feed_title = parsed.feed.get("title") if isinstance(parsed.feed, dict) else None
+            if source.code not in {"businesswire", "yahoo"} and feed_title:
+                source_name = clamp_label(str(feed_title))
+            items_seen = len(entries)
+
+        now_utc = datetime.now(timezone.utc)
+        prepared_entries = prepare_feed_entries(
+            entries,
+            now_utc,
+            source_code=source.code,
+        )
+
+        enrollment_cutoff: datetime | None = None
+        if issuer_feed_start is not None:
+            enrollment_cutoff = max(issuer_feed_start, issuer_baseline_cutoff or issuer_feed_start)
+            prepared_entries = [
+                item
+                for item in prepared_entries
+                if item.raw_pub_date is not None and item.raw_pub_date > enrollment_cutoff
+            ]
+
+        if issuer_baseline_required and issuer_baseline_cutoff is None:
+            prepared_entries = []
+            status = "issuer_baseline"
+
+        # Stamp actual RSS responses before merging queued page retries.
+        if receipt_label:
+            for item in prepared_entries:
+                item.rss_receipt = (receipt_label, feed_received_at)
+
+        if source.code in PAGE_FETCH_CONFIGS and status != "issuer_baseline":
+            prepared_entries = _merge_due_enrichment_retries(
+                db,
+                source=source,
+                feed_url=feed_url,
                 prepared_entries=prepared_entries,
-                recorded_guids=recorded_guids,
-                recorded_pairs=recorded_pairs,
+                now_utc=now_utc,
+                enrollment_cutoff=enrollment_cutoff,
             )
 
-            if page_config is not None:
-                prepared_entries = prioritize_feed_matches(
-                    prepared_entries,
-                    feed_url,
-                    known_symbols,
-                    symbol_keywords,
+        recorded_guids, recorded_pairs = _prefetch_recorded_raw_keys(
+            db,
+            source_id=source.id,
+            prepared_entries=prepared_entries,
+        )
+        # Anything here that changes can give the same item a different result.
+        settled_context = (
+            frozenset(known_symbols),
+            dict(symbol_to_id),
+            dict(symbol_keywords or {}),
+            persistence_policy_override,
+            source_name,
+            receipt_label,
+        )
+        prepared_entries, settled_entries = split_settled_entries(
+            db,
+            prepared_entries=prepared_entries,
+            settled=recall_settled_entries(
+                db, source_id=source.id, feed_url=feed_url, context=settled_context,
+            ),
+            recorded_guids=recorded_guids,
+            recorded_pairs=recorded_pairs,
+            now=now_utc,
+        )
+
+        provider_name = clamp_label(source.name)
+        page_config = PAGE_FETCH_CONFIGS.get(source.code)
+        source_page_timeout_seconds = (
+            globenewswire_source_page_timeout_seconds
+            if source.code == "globenewswire"
+            else ingest_source_page_timeout_seconds
+        )
+        page_fetches_remaining, retry_fetches_remaining = _compute_page_fetch_budget(
+            source_code=source.code,
+            feed_url=feed_url,
+            persistence_policy_override=persistence_policy_override,
+            globenewswire_max=globenewswire_source_page_max_fetches_per_feed,
+            businesswire_max=businesswire_source_page_max_fetches_per_feed,
+            prepared_entries=prepared_entries,
+            recorded_guids=recorded_guids,
+            recorded_pairs=recorded_pairs,
+        )
+
+        if page_config is not None:
+            prepared_entries = prioritize_feed_matches(
+                prepared_entries,
+                feed_url,
+                known_symbols,
+                symbol_keywords,
+            )
+
+        for prepared in prepared_entries:
+            was_recorded = is_recorded(prepared, recorded_guids, recorded_pairs)
+            is_pending_work = "_enrichment_queued_at" in prepared.entry
+            page_fetch_requires_network = False
+            effective_page_config = page_config
+            if page_config is not None and page_fetches_remaining is not None:
+                page_fetch_requires_network = _source_page_fetch_requires_network(
+                    prepared.raw_link,
+                    page_config,
                 )
-
-            for prepared in prepared_entries:
-                was_recorded = is_recorded(prepared, recorded_guids, recorded_pairs)
-                is_pending_work = "_enrichment_queued_at" in prepared.entry
-                page_fetch_requires_network = False
-                effective_page_config = page_config
-                if page_config is not None and page_fetches_remaining is not None:
-                    page_fetch_requires_network = _source_page_fetch_requires_network(
-                        prepared.raw_link,
-                        page_config,
+                if page_fetch_requires_network and (
+                    page_fetches_remaining <= 0
+                    or (is_pending_work and retry_fetches_remaining <= 0)
+                ):
+                    effective_page_config = None
+            try:
+                processing_started = time.perf_counter()
+                with capture_page_body(enabled=archive_reader_bodies):
+                    entry_result = _process_single_entry(
+                        db,
+                        prepared=prepared,
+                        source=source,
+                        source_name=source_name,
+                        provider_name=provider_name,
+                        feed_url=feed_url,
+                        known_symbols=known_symbols,
+                        symbol_to_id=symbol_to_id,
+                        timeout_seconds=timeout_seconds,
+                        page_config=effective_page_config,
+                        page_fetch_deferred=page_config is not None and effective_page_config is None,
+                        source_page_timeout_seconds=source_page_timeout_seconds,
+                        persistence_policy_override=persistence_policy_override,
+                        recorded_guids=recorded_guids,
+                        recorded_pairs=recorded_pairs,
+                        symbol_keywords=symbol_keywords,
+                        postcommit_enrichment_enabled=postcommit_enrichment_enabled,
                     )
-                    if page_fetch_requires_network and (
-                        page_fetches_remaining <= 0
-                        or (is_pending_work and retry_fetches_remaining <= 0)
-                    ):
-                        effective_page_config = None
-                try:
-                    processing_started = time.perf_counter()
-                    with capture_page_body(enabled=archive_reader_bodies):
-                        entry_result = _process_single_entry(
-                            db,
-                            prepared=prepared,
-                            source=source,
-                            source_name=source_name,
-                            provider_name=provider_name,
-                            feed_url=feed_url,
-                            known_symbols=known_symbols,
-                            symbol_to_id=symbol_to_id,
-                            timeout_seconds=timeout_seconds,
-                            page_config=effective_page_config,
-                            page_fetch_deferred=page_config is not None and effective_page_config is None,
-                            source_page_timeout_seconds=source_page_timeout_seconds,
-                            persistence_policy_override=persistence_policy_override,
-                            recorded_guids=recorded_guids,
-                            recorded_pairs=recorded_pairs,
-                            symbol_keywords=symbol_keywords,
-                            postcommit_enrichment_enabled=postcommit_enrichment_enabled,
-                        )
-                    if (
-                        page_fetch_requires_network
-                        and page_fetches_remaining is not None
-                        and entry_result.used_page_fetch
-                    ):
-                        page_fetches_remaining -= 1
-                        if is_pending_work:
-                            retry_fetches_remaining -= 1
+                if (
+                    page_fetch_requires_network
+                    and page_fetches_remaining is not None
+                    and entry_result.used_page_fetch
+                ):
+                    page_fetches_remaining -= 1
+                    if is_pending_work:
+                        retry_fetches_remaining -= 1
 
-                except SQLAlchemyError:
-                    # A database failure is retryable feed work, not a
-                    # malformed entry that can be skipped and cached away.
-                    raise
-                except Exception as entry_exc:  # fault-isolation: broad catch intentional
-                    db.rollback()
-                    if (
-                        page_fetch_requires_network
-                        and effective_page_config is not None
-                        and page_fetches_remaining is not None
-                    ):
-                        page_fetches_remaining -= 1
-                        if is_pending_work:
-                            retry_fetches_remaining -= 1
-                    entry_errors += 1
-                    error_text = (
-                        f"Skipped {entry_errors} malformed entr"
-                        f"{'y' if entry_errors == 1 else 'ies'}: {entry_exc}"
-                    )
-                    continue
-
-                # Release this entry's raw/article locks before processing
-                # another one. Overlapping feeds can list articles in the
-                # opposite order; holding locks for a whole feed deadlocks.
-                # This also makes validated news visible before later slow
-                # enrichment work in the same response.
-                commit_started = time.perf_counter()
-                db.commit()
-                commit_finished = time.perf_counter()
-                committed_at = datetime.now(timezone.utc)
-                settled_entry = settle_entry(
-                    prepared, entry_result, was_recorded=was_recorded, now=committed_at,
+            except SQLAlchemyError:
+                # A database failure is retryable feed work, not a
+                # malformed entry that can be skipped and cached away.
+                raise
+            except Exception as entry_exc:  # fault-isolation: broad catch intentional
+                db.rollback()
+                if (
+                    page_fetch_requires_network
+                    and effective_page_config is not None
+                    and page_fetches_remaining is not None
+                ):
+                    page_fetches_remaining -= 1
+                    if is_pending_work:
+                        retry_fetches_remaining -= 1
+                entry_errors += 1
+                error_text = (
+                    f"Skipped {entry_errors} malformed entr"
+                    f"{'y' if entry_errors == 1 else 'ies'}: {entry_exc}"
                 )
-                if settled_entry is not None:
-                    settled_entries[entry_fingerprint(prepared)] = settled_entry
-                if entry_result.persisted_raw:
-                    if entry_result.created_article:
-                        committed_items_inserted += 1
-                        notification_started = time.perf_counter()
-                        notification_ok = True
-                        try:
-                            notify_new_articles(db, 1)
-                        except Exception:
-                            notification_ok = False
-                            notify_failed = True
-                            logger.warning("pg_notify for new articles failed", exc_info=True)
-                        notification_finished = time.perf_counter()
-                        _emit_article_commit_telemetry(
-                            source_code=trace_source_code,
-                            feed_url=feed_url,
-                            prepared=prepared,
-                            entry_result=entry_result,
-                            feed_received_at=feed_received_at,
-                            committed_at=committed_at,
-                            fetch_started=fetch_started,
-                            feed_received=feed_received,
-                            processing_started=processing_started,
-                            commit_started=commit_started,
-                            commit_finished=commit_finished,
-                            notification_started=notification_started,
-                            notification_finished=notification_finished,
-                            notification_ok=notification_ok,
-                        )
-                    if entry_result.has_article and entry_result.raw_guid:
-                        recorded_guids.add(entry_result.raw_guid)
-                    if entry_result.has_article and entry_result.raw_pair:
-                        recorded_pairs.add(entry_result.raw_pair)
+                continue
 
-                # Save only after the article transaction and its ordinary
-                # notification have completed. Archive failures never replay it.
-                if archive_reader_bodies and entry_result.reader_body:
+            # Release this entry's raw/article locks before processing
+            # another one. Overlapping feeds can list articles in the
+            # opposite order; holding locks for a whole feed deadlocks.
+            # This also makes validated news visible before later slow
+            # enrichment work in the same response.
+            commit_started = time.perf_counter()
+            db.commit()
+            commit_finished = time.perf_counter()
+            committed_at = datetime.now(timezone.utc)
+            settled_entry = settle_entry(
+                prepared, entry_result, was_recorded=was_recorded, now=committed_at,
+            )
+            if settled_entry is not None:
+                settled_entries[entry_fingerprint(prepared)] = settled_entry
+            if entry_result.persisted_raw:
+                if entry_result.created_article:
+                    committed_items_inserted += 1
+                    notification_started = time.perf_counter()
+                    notification_ok = True
                     try:
-                        reader_archive.save_publisher_archive(db, **entry_result.reader_body)
-                    except (ValueError, OSError, TypeError, SQLAlchemyError):
-                        db.rollback()
-                        logger.warning(
-                            "Reader archive unavailable article_id=%s",
-                            entry_result.reader_body["article_id"],
-                            exc_info=True,
-                        )
+                        notify_new_articles(db, 1)
+                    except Exception:
+                        notification_ok = False
+                        notify_failed = True
+                        logger.warning("pg_notify for new articles failed", exc_info=True)
+                    notification_finished = time.perf_counter()
+                    _emit_article_commit_telemetry(
+                        source_code=trace_source_code,
+                        feed_url=feed_url,
+                        prepared=prepared,
+                        entry_result=entry_result,
+                        feed_received_at=feed_received_at,
+                        committed_at=committed_at,
+                        fetch_started=fetch_started,
+                        feed_received=feed_received,
+                        processing_started=processing_started,
+                        commit_started=commit_started,
+                        commit_finished=commit_finished,
+                        notification_started=notification_started,
+                        notification_finished=notification_finished,
+                        notification_ok=notification_ok,
+                    )
+                if entry_result.has_article and entry_result.raw_guid:
+                    recorded_guids.add(entry_result.raw_guid)
+                if entry_result.has_article and entry_result.raw_pair:
+                    recorded_pairs.add(entry_result.raw_pair)
 
-            if entry_errors > 0 and error_text is None:
-                error_text = f"Skipped {entry_errors} malformed entr{'y' if entry_errors == 1 else 'ies'}."
+            # Save only after the article transaction and its ordinary
+            # notification have completed. Archive failures never replay it.
+            if archive_reader_bodies and entry_result.reader_body:
+                try:
+                    reader_archive.save_publisher_archive(db, **entry_result.reader_body)
+                except (ValueError, OSError, TypeError, SQLAlchemyError):
+                    db.rollback()
+                    logger.warning(
+                        "Reader archive unavailable article_id=%s",
+                        entry_result.reader_body["article_id"],
+                        exc_info=True,
+                    )
 
-            # Checkpoint HTTP validators only after the response is processed.
-            # A later failure must leave earlier commits intact while allowing
-            # the unprocessed entries to be fetched again instead of a 304.
-            feed_state = _get_or_create_feed_poll_state(db, feed_url)
-            _update_feed_http_cache(feed_state, response)
-            _reset_feed_failure_backoff(feed_state)
-            if status_code != 304:
-                remember_settled_entries(
-                    db, source_id=source.id, feed_url=feed_url, context=settled_context, entries=settled_entries,
-                )
-            if issuer_feed_start is not None:
-                feed_state.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=60)
+        if entry_errors > 0 and error_text is None:
+            error_text = f"Skipped {entry_errors} malformed entr{'y' if entry_errors == 1 else 'ies'}."
+
+        # Checkpoint HTTP validators only after the response is processed.
+        # A later failure must leave earlier commits intact while allowing
+        # the unprocessed entries to be fetched again instead of a 304.
+        feed_state = _get_or_create_feed_poll_state(db, feed_url)
+        _update_feed_http_cache(feed_state, response)
+        _reset_feed_failure_backoff(feed_state)
+        if status_code != 304:
+            remember_settled_entries(
+                db, source_id=source.id, feed_url=feed_url, context=settled_context, entries=settled_entries,
+            )
+        if issuer_feed_start is not None:
+            feed_state.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=60)
     except Exception as exc:
         db.rollback()
         status = "failed"

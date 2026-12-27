@@ -644,6 +644,52 @@ def test_short_fund_name_inside_another_name_or_phrase_does_not_match(title):
     assert _title_hits(title) == {}
 
 
+NUMBERED_FUNDS = [
+    (1, "PFL", "PIMCO Income Strategy", "Pacific Investment Management Company, LLC", None),
+    (2, "PFN", "PIMCO Income Strategy II", "Pacific Investment Management Company, LLC", None),
+    (3, "BRW", "Saba Capital Income & Opportunities Fund", "Saba Capital Management, L.P.", None),
+    (4, "HIO", "Western Asset High Income Opportunity", "Franklin Templeton Fund Adviser, LLC", None),
+    (5, "HIX", "Western Asset High Income II", "Franklin Templeton Fund Adviser, LLC", None),
+]
+
+
+@pytest.mark.parametrize(
+    ("title", "symbols"),
+    [
+        ("PIMCO Income Strategy Fund II Declares Dividend", {"PFN"}),
+        ("PIMCO Income Strategy Fund Declares Dividend", {"PFL"}),
+        ("PIMCO Income Strategy Fund and PIMCO Income Strategy Fund II Declare Dividends", {"PFL", "PFN"}),
+        ("Western Asset High Income Fund II Inc. Announces Results of Annual Meeting of Stockholders", {"HIX"}),
+        # The second Saba fund is missing from these rows, so nothing may match.
+        ("Saba Capital Income & Opportunities Fund II's Dividend Analysis", set()),
+        ("Saba Capital Income & Opportunities Fund, Inc. II Announces Meeting", set()),
+        ("Saba Capital Income & Opportunities Fund v. Example Trust Heads to Court", {"BRW"}),
+    ],
+)
+def test_numbered_funds_are_not_confused(title, symbols):
+    assert _title_hits(title, NUMBERED_FUNDS) == {symbol: ("fund_name", 0.66) for symbol in symbols}
+
+
+@pytest.mark.parametrize(
+    ("symbol", "fund_name", "title"),
+    [
+        (
+            "FINS",
+            "Angel Oak Financial Strats Income Term",
+            "Angel Oak Financial Strategies Income Term Trust Declares December 2026 Distribution",
+        ),
+        ("EIC", "Eagle Point Income Co Inc", "Eagle Point Income Company Inc. Q3 2026 Earnings Call Summary"),
+        (
+            "FUND",
+            "Sprott Focus Trust",
+            "Sprott Focus Trust, Inc. (Nasdaq-FUND) Declares Fourth Quarter Common Stock Distribution",
+        ),
+    ],
+)
+def test_registry_abbreviations_and_word_like_tickers_match_by_name(symbol, fund_name, title):
+    assert _title_hits(title, [(1, symbol, fund_name, None, None)])[symbol] == ("fund_name", 0.66)
+
+
 def test_short_legal_name_shared_by_two_funds_matches_neither():
     rows = [(1, "KF", "Korea Fund", None, None), (2, "KFX", "Korea Fund, Inc.", None, None)]
     assert _title_hits("The Korea Fund, Inc. Declares Dividend", rows) == {}

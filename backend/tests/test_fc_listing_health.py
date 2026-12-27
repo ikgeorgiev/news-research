@@ -279,7 +279,7 @@ def test_worker_snapshot_includes_route_health_without_starting_any_request(stor
     worker.store = store
     worker.source_enabled = False
     monkeypatch.setattr(
-        runtime, "session_window", lambda now: (False, DAY, datetime(2026, 11, 11, 22, tzinfo=timezone.utc))
+        runtime, "session_window", lambda now, **_: (False, DAY, datetime(2026, 11, 11, 22, tzinfo=timezone.utc))
     )
 
     async def end_cycle(seconds):
