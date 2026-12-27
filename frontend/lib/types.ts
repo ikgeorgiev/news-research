@@ -13,7 +13,7 @@ export type NewsItem = {
   dedupe_group: string
 }
 
-export type GlobalNewsSummary = {
+type GlobalNewsSummary = {
   total: number
   tracked_ids: number[]
   tracked_read_keys: string[]
@@ -57,7 +57,7 @@ export type Watchlist = {
   tickers: string[]
 }
 
-export type PushSubscriptionKeys = {
+type PushSubscriptionKeys = {
   p256dh: string
   auth: string
 }

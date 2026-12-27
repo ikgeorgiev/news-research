@@ -15,25 +15,18 @@ from sqlalchemy.orm import Session
 from app.article_enrichment import enqueue_article_enrichment
 from app.article_maintenance import upsert_article_tickers
 from app.article_matching import (
-    ArticleMatch,
     clamp_label,
     extract_provider,
-    find_matching_article,
-    find_title_window_match,
     upsert_article,
 )
 from app.constants import MIN_PERSIST_CONFIDENCE
 from app.enrichment_retry import RETRY_KEY, due_enrichment_entries, pending_retry, retry_is_due
 from app.feed_entries import (
-    LANGUAGE_SEGMENT_PATTERN,
     EntryResult,
     PreparedFeedEntry,
-    extract_entry_language,
     matches_detached_raw_row,
     prepare_feed_entries,
-    primary_language,
     prioritize_feed_matches,
-    should_skip_entry_language,
 )
 from app.feed_runtime import (
     _extract_retry_after_seconds,
@@ -91,16 +84,8 @@ logger = logging.getLogger(__name__)
 
 # Local aliases kept for unit-test monkeypatching on app.article_ingest.
 _clamp_label = clamp_label
-_extract_provider = extract_provider
-_find_matching_article = find_matching_article
-_find_title_window_match = find_title_window_match
 _upsert_article = upsert_article
 _prepare_feed_entries = prepare_feed_entries
-_prioritize_feed_matches = prioritize_feed_matches
-_matches_detached_raw_row = matches_detached_raw_row
-_extract_entry_language = extract_entry_language
-_primary_language = primary_language
-_should_skip_entry_language = should_skip_entry_language
 _extract_source_fallback_tickers = extract_source_fallback_tickers
 _source_page_fetch_requires_network = source_page_fetch_requires_network
 
@@ -921,22 +906,15 @@ def ingest_feed(
 
 
 __all__ = [
-    "ArticleMatch",
     "EntryResult",
     "IngestFeedResult",
-    "LANGUAGE_SEGMENT_PATTERN",
     "PreparedFeedEntry",
     "clamp_label",
-    "extract_entry_language",
     "extract_provider",
-    "find_matching_article",
-    "find_title_window_match",
     "ingest_feed",
     "matches_detached_raw_row",
     "prepare_feed_entries",
-    "primary_language",
     "prioritize_feed_matches",
     "process_single_entry",
-    "should_skip_entry_language",
     "upsert_article",
 ]

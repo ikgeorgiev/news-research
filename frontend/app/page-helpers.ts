@@ -1,7 +1,7 @@
 import type { NewsFilterParams } from "@/lib/api"
 import { NewsItem } from "@/lib/types"
 
-export const GENERAL_NEWS_PROVIDER = "Business Wire"
+const GENERAL_NEWS_PROVIDER = "Business Wire"
 
 export const STATIC_PROVIDER_OPTIONS = [
   "Yahoo Finance",

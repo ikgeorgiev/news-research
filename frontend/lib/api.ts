@@ -13,7 +13,7 @@ type NewsQueryParams = NewsFilterParams & {
   limit?: number
 }
 
-export type NewsRequestParams = NewsQueryParams & {
+type NewsRequestParams = NewsQueryParams & {
   includeGlobalSummary?: boolean
   signal?: AbortSignal
 }

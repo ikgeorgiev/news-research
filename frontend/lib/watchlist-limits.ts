@@ -50,7 +50,7 @@ function normalizeTickers(values: Iterable<string>): {
   return { error: null, tickers }
 }
 
-export type PreparedPushWatchlistScope =
+type PreparedPushWatchlistScope =
   | { error: null; scope: PushWatchlistScope }
   | { error: string; scope: null }
 
