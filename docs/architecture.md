@@ -48,7 +48,7 @@ Run `python -m scripts.gnw_category_timing` from `backend` to compare the first 
 ### FinancialContent (`SOURCE_ENABLE_FINANCIALCONTENT`)
 
 - Opt-in production republisher worker (`backend/app/financialcontent/`) backed by `data/financialcontent.sqlite` (`FINANCIALCONTENT_STATE_PATH`) during weekday 10:00–24:00 Kyiv hours.
-- Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines, validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `article_bodies`.
+- Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines (a listing 404 is retried after 1, 2, 4 and 8 minutes and holds the route on the fifth in a row; this also applies to MarketMinute), validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `article_bodies`.
 
 With `SOURCE_ENABLE_FINANCIALCONTENT_GNW=true`, the worker also polls FinancialContent’s public GlobeNewswire listing every 60 seconds during its weekday session. Each session starts with a baseline. New candidates require fund ticker evidence from the release and a confirmed GlobeNewswire original. The first provider to deliver a verified release keeps attribution in the feed. A FinancialContent discovery displays **FinancialContent · GlobeNewswire**, opens the original publisher link, and uses the existing alert settings.
 

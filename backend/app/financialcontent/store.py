@@ -16,6 +16,9 @@ from app.financialcontent.marketminute import GNW_ROUTE
 from app.financialcontent.selection import listing_candidate_reason
 
 _TERMINAL_HTTP_STATUSES = frozenset({301, 302, 303, 307, 308, 400, 401, 403, 404, 410})
+# These listings sometimes return one 404 and then recover. Retry after 1, 2, 4 and
+# 8 minutes, and hold the route only if the page is still missing.
+_LISTING_404_LIMIT = 5
 
 
 class Store:
@@ -41,7 +44,8 @@ class Store:
                     request_pending INTEGER NOT NULL DEFAULT 0,
                     disabled TEXT,
                     etag TEXT,
-                    modified TEXT
+                    modified TEXT,
+                    not_found INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS fc_listing_diagnostic(
                     route TEXT PRIMARY KEY,
@@ -104,6 +108,8 @@ class Store:
             if old and old[0] != "1":
                 raise ValueError("Unknown FC store schema")
             db.execute("INSERT OR IGNORE INTO fc_meta VALUES('schema', '1')")
+            if "not_found" not in {row["name"] for row in db.execute("PRAGMA table_info(fc_route)")}:
+                db.execute("ALTER TABLE fc_route ADD COLUMN not_found INTEGER NOT NULL DEFAULT 0")
             if self.source_code == "marketminute":
                 db.execute("CREATE TABLE IF NOT EXISTS mm_gnw_listing "
                            "(url TEXT PRIMARY KEY, issuer TEXT NOT NULL, excerpt TEXT NOT NULL, last_absent REAL)")
@@ -297,7 +303,8 @@ class Store:
             row = db.execute("SELECT * FROM fc_route WHERE name=?", (route,)).fetchone()
             if row is None or not row["request_pending"]:
                 raise ValueError("Listing was not claimed")
-            db.execute("UPDATE fc_route SET request_pending=0 WHERE name=?", (route,))
+            not_found = 0 if status in (200, 304) else row["not_found"] + (status == 404)
+            db.execute("UPDATE fc_route SET request_pending=0, not_found=? WHERE name=?", (not_found, route))
             db.execute(
                 "UPDATE fc_listing_diagnostic "
                 "SET finished_at=?, http_status=?, error_kind=?, response_headers=? "
@@ -311,7 +318,8 @@ class Store:
                 ),
             )
             self._record_response(db, status, now, retry_until)
-            if status in _TERMINAL_HTTP_STATUSES:
+            retry_404 = status == 404 and not_found < _LISTING_404_LIMIT
+            if status in _TERMINAL_HTTP_STATUSES and not retry_404:
                 db.execute("UPDATE fc_route SET disabled=? WHERE name=?", (str(status), route))
                 return 0
             if status == 304:
@@ -320,7 +328,7 @@ class Store:
             if status != 200 or error or not items:
                 db.execute(
                     "UPDATE fc_route SET last_success=NULL, next_due=MAX(next_due, ?) WHERE name=?",
-                    (max(now + 60, retry_until), route),
+                    (max(now + (60 * 2 ** (not_found - 1) if retry_404 else 60), retry_until), route),
                 )
                 return 0
             baseline = row["last_keys"] is None or (self.source_code == "financialcontent" and row["day"] != day)

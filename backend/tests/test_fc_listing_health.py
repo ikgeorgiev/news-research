@@ -52,14 +52,14 @@ def find(report, name):
 def test_two_production_holds_report_unavailable_with_recorded_time(store):
     for route in [BW, FRANKLIN]:
         assert store.begin_listing(route, now=100, day=DAY, interval=60) is not None
-        store.finish_listing(route, status=404, now=101, day=DAY)
+        store.finish_listing(route, status=410, now=101, day=DAY)
     h = assess(store)
     assert h["status"] == "unavailable" and h["attention_required"] and h["held_route_count"] == 2
     assert h["production_listing_status"] == "unavailable"
     assert find(h, BW)["hold_response_recorded_at_utc"] == "1970-01-01T00:01:41+00:00"
 
 
-@pytest.mark.parametrize("status", [301, 302, 303, 307, 308, 400, 401, 403, 404, 410])
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308, 400, 401, 403, 410])
 def test_terminal_hold_and_diagnostics_survive_restart_without_retry(store, status):
     assert store.begin_listing(BW, now=100, day=DAY, interval=30) == {}
     store.finish_listing(BW, status=status, now=101, day=DAY, headers={"content-type": "text/html"})
@@ -71,6 +71,44 @@ def test_terminal_hold_and_diagnostics_survive_restart_without_retry(store, stat
     h = assess(restarted, 90000, routes={BW: ROUTES[BW]})
     assert h["status"] == "unavailable" and find(h, BW)["hold_reason"] == str(status)
     assert saved[0]["http_status"] == status and saved[0]["finished_at"] == 101
+
+
+def listing_route(store):
+    return next(row for row in store.inspect()["routes"] if row["name"] == BW)
+
+
+def test_single_404_is_retried_without_losing_releases(store):
+    full(store, now=100)
+    assert store.begin_listing(BW, now=161, day=DAY, interval=30) is not None
+    store.finish_listing(BW, status=404, now=162, day=DAY)
+    assert find(assess(store, now=170), BW)["status"] == "failed"
+    assert store.begin_listing(BW, now=221, day=DAY, interval=30) is None
+
+    full(store, now=222, items=[item(1), item(0)])
+    assert store.claim_body(224)["url"] == item(1)["url"]
+    assert listing_route(store)["disabled"] is None and listing_route(store)["not_found"] == 0
+
+
+def test_fifth_404_in_a_row_holds_the_listing(store):
+    now, delays = 100, []
+    for _ in range(5):
+        assert store.begin_listing(BW, now=now, day=DAY, interval=30) is not None
+        store.finish_listing(BW, status=404, now=now, day=DAY)
+        delays.append(listing_route(store)["next_due"] - now)
+        now = listing_route(store)["next_due"]
+    assert delays[:4] == [60, 120, 240, 480]
+    assert listing_route(store)["disabled"] == "404"
+    assert store.begin_listing(BW, now=now + 90000, day=DAY, interval=30) is None
+
+
+def test_store_created_before_404_retries_upgrades_and_keeps_its_hold(store):
+    full(store)
+    with store.connect() as db:
+        db.execute("ALTER TABLE fc_route DROP COLUMN not_found")
+        db.execute("UPDATE fc_route SET disabled='404' WHERE name=?", (BW,))
+    upgraded = Store(store.path)
+    assert listing_route(upgraded)["disabled"] == "404" and listing_route(upgraded)["not_found"] == 0
+    assert upgraded.begin_listing(BW, now=90000, day=DAY, interval=30) is None
 
 
 def test_legacy_hold_upgrade_preserves_rows_and_unknown_time(store):
@@ -199,7 +237,7 @@ def test_diagnostic_and_hold_commit_roll_back_together(store):
     assert store.begin_listing(BW, now=1000, day=DAY, interval=30) is None
 
 
-def test_worker_retains_404_metadata_with_one_request_and_never_reads_error_body(store, monkeypatch):
+def test_worker_retains_refusal_metadata_with_one_request_and_never_reads_error_body(store, monkeypatch):
     calls = []
     clock = [100]
     monkeypatch.setattr(runtime.time, "time", lambda: clock[0])
@@ -213,7 +251,7 @@ def test_worker_retains_404_metadata_with_one_request_and_never_reads_error_body
         calls.append(str(request.url))
         clock[0] = 101
         return httpx.Response(
-            404,
+            410,
             headers={"content-type": "text/html", "cache-control": "max-age=30", "set-cookie": "secret"},
             stream=UnreadBody(),
         )
@@ -231,7 +269,7 @@ def test_worker_retains_404_metadata_with_one_request_and_never_reads_error_body
     asyncio.run(run())
     assert calls == [ROUTES[BW]]
     d = store.inspect()["listing_diagnostics"][0]
-    assert d["started_at"] == 100 and d["finished_at"] == 101 and d["http_status"] == 404
+    assert d["started_at"] == 100 and d["finished_at"] == 101 and d["http_status"] == 410
     assert d["response_headers"] == {"content-type": "text/html", "cache-control": "max-age=30"}
 
 
