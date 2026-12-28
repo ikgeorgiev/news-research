@@ -156,9 +156,9 @@ def deliver(
         )
         article_id = raw.article_id if raw else None
         notification_started = time.perf_counter()
-        if result.created_article and db.get_bind().dialect.name == "postgresql":
+        if (result.created_article or result.tickers_changed) and db.get_bind().dialect.name == "postgresql":
             # PG delivers this only if the article transaction commits. A failure rolls both back.
-            db.execute(text("SELECT pg_notify('new_articles', '1')"))
+            db.execute(text("SELECT pg_notify('new_articles', :count)"), {"count": str(int(result.created_article))})
         notification_ms = (time.perf_counter() - notification_started) * 1000
         run.status = "success"
         run.items_inserted = int(result.created_article)

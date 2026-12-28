@@ -161,7 +161,7 @@ class PageAccessStore:
         return {row.key: row for row in rows}
 
     @staticmethod
-    def _gate(rows, host_key, page_key, now):
+    def _gate(rows, host_key, page_key, now, *, owner=None):
         page = rows.get(page_key)
         host = rows.get(host_key)
         if page and page.refusal_status is not None:
@@ -170,7 +170,7 @@ class PageAccessStore:
             )
         # An expired lease belongs to a request that never reported back, usually
         # because the app closed. Reading the page again is harmless.
-        if page and page.lease_token and utc(page.lease_until) > now:
+        if page and page.lease_token and page.lease_token != owner and utc(page.lease_until) > now:
             return PageOutcome("in_flight", retry_at=utc(page.lease_until))
         deadlines = [
             utc(row.next_allowed_at)
@@ -210,6 +210,19 @@ class PageAccessStore:
             row.network_attempts += 1
             row.last_attempt_at = now
             return Permit(host, page, token)
+
+    def reserve_redirect(self, permit: Permit, now: datetime) -> bool:
+        """Account for one canonical hop under the same page lease and host limits."""
+        with self.factory.begin() as db:
+            rows = self._locked(db, [permit.host_key, permit.page_key])
+            page = rows[permit.page_key]
+            if page.lease_token != permit.token or utc(page.lease_until) <= now:
+                return False
+            if self._gate(rows, permit.host_key, permit.page_key, now, owner=permit.token):
+                return False
+            page.network_attempts += 1
+            page.last_attempt_at = now
+            return True
 
     def finish(
         self, permit, *, status, retry_after=None, error=None, now, usable=False

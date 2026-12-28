@@ -438,6 +438,7 @@ def test_alembic_upgrade_head_creates_expected_schema(scratch_dir: Path):
                 "feed_poll_state",
                 "ingestion_poll_daily",
                 "ingestion_runs",
+                "push_receipts",
                 "push_subscriptions",
                 "raw_feed_items",
                 "source_page_controls",
@@ -457,6 +458,22 @@ def test_alembic_upgrade_head_creates_expected_schema(scratch_dir: Path):
     finally:
         if db_path.exists():
             db_path.unlink()
+
+
+def test_downgrade_does_not_silently_discard_push_history(scratch_dir: Path):
+    url = f"sqlite:///{(scratch_dir / 'push-history.db').as_posix()}"
+    config = migrate._build_alembic_config(url)
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO push_receipts (subscription_id, article_id) VALUES (1, 2)"))
+        with pytest.raises(RuntimeError, match="Push receipts exist"):
+            command.downgrade(config, "20261228_0009")
+        with engine.connect() as connection:
+            assert connection.scalar(text("SELECT article_id FROM push_receipts")) == 2
+    finally:
+        engine.dispose()
 
 
 def test_downgrade_preserves_daily_poll_counts(scratch_dir: Path):
@@ -708,6 +725,7 @@ def test_run_migrations_bootstraps_legacy_schema_before_stamping(
             "feed_poll_state",
             "ingestion_poll_daily",
             "ingestion_runs",
+            "push_receipts",
             "push_subscriptions",
             "raw_feed_items",
             "source_page_controls",

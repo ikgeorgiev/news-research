@@ -1,3 +1,5 @@
+export type NewsSort = "published" | "received"
+
 export type NewsItem = {
   id: number
   read_key: string
@@ -6,6 +8,7 @@ export type NewsItem = {
   source: string
   provider: string
   summary: string | null
+  reader_status?: "archived" | "held" | null
   published_at: string
   first_seen_at: string
   alert_sent_at: string | null
@@ -40,6 +43,12 @@ export type NewsIdsResponse = {
 export type SourceProblem = {
   source: string
   problem: string
+}
+
+export type SourceStatus = {
+  problems: SourceProblem[]
+  sources: { source: string; status: string; last_success_at: string | null }[]
+  coverage: { source: string; held: number; archived: number; forbidden: number; redirected: number }[]
 }
 
 export type TickerItem = {

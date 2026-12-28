@@ -31,6 +31,7 @@ describe("useNewsFeed auto refresh", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.removeItem("newsSort")
     autoRefreshTimer = null
     now = 10_000
     serviceWorkerMessageListener = null
@@ -401,6 +402,36 @@ describe("useNewsFeed auto refresh", () => {
     expect(result.current.items.map(item => item.id)).toEqual(Array.from({ length: 42 }, (_, n) => 42 - n))
     expect(result.current.pendingNewItems).toHaveLength(0)
     expect(result.current.nextCursor).toBe("original-tail")
+  })
+
+  it("uses the saved received order for the first request, pagination and live merges", async () => {
+    localStorage.setItem("newsSort", "received")
+    const baseline = await mockedApi.fetchNews.getMockImplementation()!({})
+    const arrivals = (...times: number[]) => times.map(time => ({
+      ...baseline.items[0], id: 100 - time, first_seen_at: `2026-07-29T12:01:00.00000${time}Z`,
+      published_at: `2026-07-2${9 - time}T10:00:00Z`,
+    }))
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: arrivals(5, 4), next_cursor: "old" })
+    const { result } = renderHook(() => useNewsFeed({
+      activeWatchlistId: "all", ticker: "", provider: "", searchQuery: "",
+    }))
+    await waitFor(() => expect(result.current.nextCursor).toBe("old"))
+    expect(mockedApi.fetchNews).toHaveBeenCalledTimes(1)
+    expect(mockedApi.fetchNews.mock.calls[0][0].sort).toBe("received")
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: arrivals(3, 2), next_cursor: "end" })
+    await act(async () => { await result.current.loadMore() })
+    expect(mockedApi.fetchNews).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "received", cursor: "old" }))
+    result.current.feedContainerRef.current = { scrollTop: 220, scrollTo: vi.fn() } as unknown as HTMLElement
+    mockedApi.fetchNews.mockResolvedValueOnce({ ...baseline, items: arrivals(6, 5), next_cursor: "new" })
+    await act(async () => { result.current.triggerRefresh("auto") })
+    expect(result.current.pendingNewItems).toEqual(arrivals(6))
+    expect(result.current.items).toEqual(arrivals(5, 4, 3, 2))
+    expect(result.current.nextCursor).toBe("end")
+    await act(async () => { result.current.changeSort("published") })
+    expect(result.current.pendingNewItems).toEqual([])
+    expect(result.current.feedContainerRef.current.scrollTop).toBe(0)
+    expect(result.current.nextCursor).toBeNull()
+    expect(localStorage.getItem("newsSort")).toBe("published")
   })
 
   it.each(["top", "scrolled"])("reconciles an overlapping watchlist page in server order while %s", async position => {

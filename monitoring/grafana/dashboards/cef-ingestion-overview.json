@@ -564,7 +564,37 @@
       ],
       "title": "Source-page HTTP p95 (15m)",
       "type": "timeseries",
-      "description": "Actual HTTP duration including failures; excludes cached lookups. This is request speed, not news freshness. Quantiles are bucket estimates."
+      "description": "HTTP request duration includes failures and excludes cached lookups. Quantiles are bucket estimates."
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1,
+          "decimals": 0,
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 14
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "x": 0, "y": 53, "w": 24, "h": 7 },
+      "id": 14,
+      "targets": [
+        {
+          "expr": "max by (source) (source_poll_unhealthy{job=\"backend\",source!=\"other\"})",
+          "legendFormat": "{{source}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Polling warnings by source",
+      "type": "timeseries",
+      "description": "1 indicates a stuck or failing worker. 0 indicates no current warning, including disabled sources. Check /api/v1/sources/status for details. Held article requests are tracked separately."
     }
   ],
   "refresh": "10s",
@@ -586,6 +616,6 @@
   "timezone": "browser",
   "title": "CEF Ingestion Overview",
   "uid": "cef-ingestion-overview",
-  "version": 102,
+  "version": 103,
   "weekStart": ""
 }

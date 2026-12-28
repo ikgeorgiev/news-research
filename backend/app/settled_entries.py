@@ -54,7 +54,9 @@ def entry_fingerprint(prepared: PreparedFeedEntry) -> str:
         prepared.raw_pub_date,
         prepared.raw_title,
         prepared.language,
-        *(prepared.entry.get(name) for name in _ENTRY_FIELDS),
+        # FeedParserDict.get("updated") can return a synthetic copy of
+        # "published". A real update field must remain distinguishable.
+        *(prepared.entry[name] if name in prepared.entry else None for name in _ENTRY_FIELDS),
     )))
 
 

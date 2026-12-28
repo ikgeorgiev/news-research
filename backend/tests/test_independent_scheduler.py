@@ -64,6 +64,45 @@ def test_parallel_yahoo_is_preserved_inside_the_shared_worker_budget():
     assert not thread.is_alive()
 
 
+def test_worker_tracks_failures_backoff_and_recovery_without_faking_success(monkeypatch):
+    from app.source_scheduler import source_plan
+    from app.sources import SourceFeed, FeedDef
+
+    job = SourceFeed("businesswire", "Business Wire", "https://example.invalid", [FeedDef("https://example.invalid/a")])
+    coordinator = SourceCoordinator(settings(), MagicMock(), threading.Event())
+    plan = source_plan([job], False)
+    coordinator._track_plan(plan)
+
+    def snapshot():
+        return coordinator.snapshot()["sources"][job.code]
+
+    queued_at = snapshot()["queued_at"]
+    coordinator._track_plan(plan)
+    assert snapshot()["queued_at"] == queued_at
+
+    def poll(status):
+        result = dict(source=job.code, status=status, items_seen=0, items_inserted=0, error=None)
+        monkeypatch.setattr("app.source_scheduler.run_feed_ingestion",
+                            lambda *_args, **_kwargs: ([result], 0, 0, int(status == "failed"), False))
+        coordinator._poll(job)
+
+    monkeypatch.setattr("app.source_scheduler.run_push_alerts", lambda *_args, **_kwargs: None)
+    for _ in range(3):
+        poll("failed")
+    assert snapshot()["consecutive_failures"] == 3
+    poll("skipped_backoff")
+    assert "last_success_at" not in snapshot()
+    assert snapshot()["consecutive_failures"] == 3
+    poll("success")
+    success = snapshot()["last_success_at"]
+    assert snapshot()["consecutive_failures"] == 0
+    poll("skipped_backoff")
+    assert snapshot()["last_success_at"] == success
+    coordinator._track_plan({})
+    coordinator._finish_poll(job.code, success=True)
+    assert coordinator.snapshot()["sources"] == {}
+
+
 def test_slow_source_does_not_block_healthy_repoll_or_overlap_itself():
     stop = threading.Event()
     release = threading.Event()

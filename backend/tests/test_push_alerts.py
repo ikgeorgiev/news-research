@@ -977,7 +977,8 @@ def test_run_push_alerts_skips_cycle_scan_when_dispatcher_is_active(monkeypatch:
     }
 
 
-def test_run_push_alerts_preserves_cycle_scan_when_notify_failed(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("inserted", [0, 1])
+def test_run_push_alerts_preserves_cycle_scan_when_notify_failed(monkeypatch: pytest.MonkeyPatch, inserted):
     expected = {
         "scanned": 1,
         "sent": 1,
@@ -993,7 +994,7 @@ def test_run_push_alerts_preserves_cycle_scan_when_notify_failed(monkeypatch: py
     stats = run_push_alerts(
         SimpleNamespace(),
         SimpleNamespace(),
-        total_inserted=1,
+        total_inserted=inserted,
         notify_failed=True,
     )
 

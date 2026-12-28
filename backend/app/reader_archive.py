@@ -4,9 +4,7 @@ No HTTP is performed here. Publisher identity, title and publication metadata
 must match the committed article. The first saved document remains immutable.
 """
 from collections.abc import Callable
-from copy import deepcopy
 from datetime import datetime, timezone
-import hashlib
 import json
 import re
 from typing import Any
@@ -18,7 +16,7 @@ from lxml.etree import ParserError, XMLSyntaxError
 from sqlalchemy.orm import Session
 
 from app.financialcontent.structured_body import (
-    DROP, MAX_ARCHIVE_BYTES, build_reader_document, save_reader_document, text_of,
+    MAX_ARCHIVE_BYTES, build_document_from_element, save_reader_document, text_of,
 )
 from app.models import ArticleBody
 from app.release_matching import release_identity
@@ -83,16 +81,10 @@ def build_publisher_document(html_text, *, source_code, page_url, article_url, t
         bodies = tree.xpath('//*[@itemprop="articleBody"]')
     if len(bodies) != 1:
         raise ValueError('Publisher body is missing or ambiguous')
-    body = deepcopy(bodies[0])
-    for node in list(body.iterdescendants()):
-        if isinstance(node.tag, str) and node.tag.lower() in DROP:
-            node.drop_tree()
-    body.set('itemprop', 'articleBody')
     entry = dict(id=expected, title=title, link=page_url, source={'href':canonicals[0]},
-                 published=published.isoformat(), summary=text_of(body))
-    document = build_reader_document(html.tostring(body, encoding='utf-8'), entry)
-    document.update(source_html_sha256=hashlib.sha256(content).hexdigest(),
-                    body_kind='publisher_body', identity_validation='canonical_title_date',
+                 published=published.isoformat())
+    document = build_document_from_element(content, bodies[0], entry)
+    document.update(body_kind='publisher_body', identity_validation='canonical_title_date',
                     body_published_at=dates[0].isoformat(), archived_at=datetime.now(timezone.utc).isoformat())
     return document
 

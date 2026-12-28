@@ -41,6 +41,7 @@ def test_postgres_migration_schema_is_visible(postgres_engine):
         "feed_poll_state",
         "ingestion_poll_daily",
         "ingestion_runs",
+        "push_receipts",
         "push_subscriptions",
         "raw_feed_items",
         "source_page_controls",
@@ -55,6 +56,8 @@ def test_postgres_migration_schema_is_visible(postgres_engine):
     }
 
     assert {"first_seen_at", "first_alert_sent_at"} <= article_columns
+    assert inspector.get_pk_constraint("push_receipts")["constrained_columns"] == ["subscription_id", "article_id"]
+    assert "receipts_initialized" in {c["name"] for c in inspector.get_columns("push_subscriptions")}
     assert "validation_keywords" in ticker_columns
     assert "extraction_version" in article_ticker_columns
 

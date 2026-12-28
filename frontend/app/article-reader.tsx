@@ -60,7 +60,7 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
   const link = articleLink(item, document)
   const publisher = link?.original ? link.publisher : item.provider || item.source
   const plainText = item.summary?.trim() ?? ""
-  const shortExcerpt = !document && plainText.length <= 900
+  const shortExcerpt = !document && (item.reader_status === "held" || plainText.length <= 900)
   const minutes = useMemo(() => readingMinutes(document?.blocks, plainText), [document, plainText])
   const tables = document?.blocks.filter(block => block.type === "table") ?? []
 
@@ -162,9 +162,11 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
             <div className="reader-content">
               {loading ? <div className="reader-loading" role="status"><p>Opening article…</p><span /><span /><span /></div>
                 : document ? <ArticleBodyContent document={document} /> : <>
-                  <aside className="reader-fallback-note">{shortExcerpt
+                  <aside className="reader-fallback-note">{item.reader_status === "held"
+                    ? "The publisher declined or redirected the article request. You can still open the original source."
+                    : shortExcerpt
                     ? "Only a news excerpt is available here. Use the source link for the full article."
-                    : "Reading the saved text. Some tables and formatting may be unavailable; the source link has the publisher’s layout."}</aside>
+                    : "Reading the saved text. The source link has the publisher’s original layout and tables."}</aside>
                   {plainText ? readableParagraphs(plainText).map((paragraph, n) => <p key={n}>{paragraph}</p>) : <p>No article text is available yet.</p>}
                 </>}
             </div>

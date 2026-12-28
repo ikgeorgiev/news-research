@@ -9,13 +9,15 @@ from sqlalchemy.orm import Session
 from app.models import Article, ArticleTicker, RawFeedItem, Source, Ticker
 from app.query_utils import active_ticker_mapped_exists, contains_literal_pattern
 from app.sources import GNW_ORIGIN, MARKETMINUTE_NAME
-from app.utils import to_utc
+from app.utils import NewsSort, to_utc
 
 GENERAL_UNMAPPED_PROVIDER = "Business Wire"
 EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
-def article_sort_timestamp():
+def article_sort_timestamp(sort: NewsSort = "published"):
+    if sort == "received":
+        return func.coalesce(Article.first_seen_at, Article.created_at, Article.published_at, EPOCH_UTC)
     return func.coalesce(Article.published_at, Article.created_at, Article.first_seen_at, EPOCH_UTC)
 
 

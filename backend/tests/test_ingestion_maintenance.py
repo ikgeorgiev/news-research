@@ -11,7 +11,11 @@ from app.article_maintenance import (
 from app.constants import EXTRACTION_VERSION
 from app.models import (
     Article,
+    ArticleBody,
+    ArticleEnrichment,
     ArticleTicker,
+    PushReceipt,
+    PushSubscription,
     RawFeedItem,
 )
 from tests.helpers import (
@@ -1053,6 +1057,15 @@ def test_purge_token_only_articles_dry_run_false_detaches_raw_rows(
         raw_guid="prn-guid-real-delete",
         feed_url="https://www.prnewswire.com/rss/news-releases-list.rss",
     )
+    subscription = PushSubscription(endpoint="https://example.invalid", key_p256dh="mock",
+                                    key_auth="mock", manage_token_hash="mock")
+    db.add_all([
+        PushReceipt(subscription=subscription, article_id=article.id),
+        ArticleEnrichment(article_id=article.id, source_id=source.id, page_url=article.canonical_url,
+                          feed_url=article.canonical_url, status="held"),
+        ArticleBody(article_id=article.id, wire_key="prn:123", body_json="{}"),
+    ])
+    db.commit()
 
     monkeypatch.setattr(
         "app.ticker_extraction._fetch_source_page_html", lambda *_args: ""
@@ -1070,6 +1083,8 @@ def test_purge_token_only_articles_dry_run_false_detaches_raw_rows(
     assert result["deleted_raw_feed_items"] == 1
 
     assert db.scalar(select(Article).where(Article.id == article.id)) is None
+    for model in (PushReceipt, ArticleEnrichment, ArticleBody):
+        assert db.scalar(select(model).where(model.article_id == article.id)) is None
     assert (
         db.scalars(
             select(ArticleTicker).where(ArticleTicker.article_id == article.id)

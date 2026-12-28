@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from ipaddress import ip_address
 from socket import inet_aton
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator
@@ -17,6 +17,7 @@ class NewsItem(BaseModel):
     source: str
     provider: str
     summary: str | None
+    reader_status: Literal["archived", "held"] | None = None
     published_at: datetime
     first_seen_at: datetime
     alert_sent_at: datetime | None
@@ -48,8 +49,24 @@ class SourceProblem(BaseModel):
     problem: str
 
 
+class SourceActivity(BaseModel):
+    source: str
+    status: str
+    last_success_at: datetime | None
+
+
+class PageCoverage(BaseModel):
+    source: str
+    held: int = 0
+    archived: int = 0
+    forbidden: int = 0
+    redirected: int = 0
+
+
 class SourceStatusResponse(BaseModel):
     problems: list[SourceProblem]
+    sources: list[SourceActivity]
+    coverage: list[PageCoverage]
 
 
 class MarkAlertsSentRequest(BaseModel):

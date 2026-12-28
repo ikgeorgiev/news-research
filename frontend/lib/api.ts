@@ -1,7 +1,8 @@
-import { NewsIdsResponse, NewsResponse, SourceProblem, TickerResponse } from "./types"
+import { NewsIdsResponse, NewsResponse, NewsSort, SourceStatus, TickerResponse } from "./types"
 import { buildApiUrl } from "./api-base"
 
 export type NewsFilterParams = {
+  sort?: NewsSort
   tickers?: string[]
   provider?: string
   includeUnmappedFromProvider?: string
@@ -26,6 +27,7 @@ export type NewsIdsRequestParams = NewsFilterParams & {
 
 function buildNewsQueryString(params: NewsQueryParams & { includeGlobalSummary?: boolean }): string {
   const query = new URLSearchParams()
+  if (params.sort === "received") query.set("sort", params.sort)
   if (params.tickers && params.tickers.length > 0) {
     query.set("ticker", params.tickers.join(","))
   }
@@ -50,12 +52,16 @@ export async function fetchTickers(signal?: AbortSignal): Promise<TickerResponse
   return response.json()
 }
 
-export async function fetchSourceProblems(signal?: AbortSignal): Promise<SourceProblem[]> {
+export async function fetchSourceStatus(signal?: AbortSignal): Promise<SourceStatus> {
   const response = await fetch(buildApiUrl("/api/v1/sources/status"), { signal, cache: "no-store" })
   if (!response.ok) {
     throw new Error(`Source status request failed: ${response.status}`)
   }
-  return (await response.json()).problems
+  const data = await response.json()
+  if (!Array.isArray(data?.problems) || !Array.isArray(data.sources) || !Array.isArray(data.coverage)) {
+    throw new Error("Incomplete source status")
+  }
+  return data
 }
 
 export async function fetchNews(params: NewsRequestParams): Promise<NewsResponse> {

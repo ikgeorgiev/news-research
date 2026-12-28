@@ -147,6 +147,7 @@ class FinancialContentWorker:
         if self.thread and self.thread.is_alive():
             return
         self.stop_event.clear()
+        self.state = {"status": "starting", "production": True, "updated_at": datetime.now(timezone.utc).isoformat()}
         self.thread = threading.Thread(target=self._thread_main, name=self.source_code, daemon=True)
         self.thread.start()
 
@@ -321,6 +322,7 @@ class FinancialContentWorker:
 
     async def process_body(self, client: httpx.AsyncClient, item: dict[str, Any]) -> None:
         assert self.store is not None
+        reader = None
         try:
             if item["entry"]:
                 entry = json.loads(item["entry"])
@@ -330,6 +332,9 @@ class FinancialContentWorker:
                     return
                 entry, received = await self.fetch_entry(client, item)
                 validate_recent(entry, received)
+                if self.source_code == "marketminute":
+                    # Keep MarketMinute's restart queue and raw provenance metadata-only.
+                    reader = entry.pop("_reader_document", None)
                 if not self.store.save_body(item, entry, received):
                     raise RuntimeError("Body lease changed")
             validate_recent(entry, time.time())
@@ -358,12 +363,12 @@ class FinancialContentWorker:
             )
             # A display archive failure must never replay a committed delivery.
             self.store.finish_body(item, "done" if result["article_id"] else "unmapped", result=result)
-            if result["article_id"] and self.source_code == "financialcontent":
+            if result["article_id"] and (self.source_code == "financialcontent" or reader is not None):
                 try:
                     archive_status = write_reader_archive(
                         self.factory,
                         result["article_id"],
-                        entry,
+                        entry if reader is None else {**entry, "_reader_document": reader},
                     )
                 except Exception as exc:
                     archive_status = "error:" + type(exc).__name__
@@ -435,4 +440,4 @@ class MarketMinuteWorker(FinancialContentWorker):
         received = time.time()
         if item["route"] == marketminute.GNW_ROUTE:
             return marketminute_gnw.prepare(body, item, self.selection_context()), received
-        return marketminute.parse_entry(body, url, item["title"], self.selection_context()), received
+        return marketminute.parse_entry(body, url, item["title"], self.selection_context(), include_reader=True), received

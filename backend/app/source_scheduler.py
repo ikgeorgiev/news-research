@@ -86,6 +86,33 @@ class SourceCoordinator:
         with self.factory() as db:
             return sync_runtime_state(db, self.settings, ticker_loader=_load_tickers_from_csv_if_changed)
 
+    def _track_plan(self, plan: dict[str, ScheduledSource]) -> None:
+        # A queued job can starve before _poll ever runs. Retain its initial
+        # timestamp across plan refreshes, and discard obsolete Yahoo chunks.
+        now = datetime.now(timezone.utc).isoformat()
+        with self._state_lock:
+            sources = self._state["sources"]
+            for key in sources.keys() - plan.keys():
+                del sources[key]
+            for key, job in plan.items():
+                source = job.source if isinstance(job, ScheduledChunk) else job
+                sources.setdefault(key, {
+                    "source": source.code, "name": getattr(source, "name", source.code),
+                    "status": "queued", "queued_at": now,
+                })
+
+    def _finish_poll(self, key: str, *, success: bool, **values: Any) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._state_lock:
+            state = self._state["sources"].get(key)
+            if state is None:
+                return  # The source was removed during its last request.
+            state.update(values, finished_at=now)
+            if success:
+                state.update(last_success_at=now, consecutive_failures=0)
+            elif values.get("error") or values.get("failed_feeds"):
+                state["consecutive_failures"] = state.get("consecutive_failures", 0) + 1
+
     def _poll(self, scheduled: ScheduledSource) -> float:
         key = scheduled.key if isinstance(scheduled, ScheduledChunk) else scheduled.code
         source = scheduled.source if isinstance(scheduled, ScheduledChunk) else scheduled
@@ -119,10 +146,10 @@ class SourceCoordinator:
             for feed in feeds:
                 status = str(feed.get("status", "unknown"))
                 statuses[status] = statuses.get(status, 0) + 1
-            self._update(
+            self._finish_poll(
                 key,
-                status="waiting",
-                finished_at=datetime.now(timezone.utc).isoformat(),
+                success=bool(statuses.keys() & {"success", "issuer_baseline"}),
+                status="waiting" if statuses else "inactive",
                 last_duration_seconds=round(time.perf_counter() - started, 3),
                 failed_feeds=failed,
                 inserted=inserted,
@@ -131,11 +158,11 @@ class SourceCoordinator:
             )
         except Exception as exc:
             record_ingestion_failure(time.perf_counter() - started)
-            self._update(
+            self._finish_poll(
                 key,
+                success=False,
                 status="error",
                 error=type(exc).__name__,
-                finished_at=datetime.now(timezone.utc).isoformat(),
             )
             logger.exception("Source cycle failed: %s", source.code)
         return time.monotonic()
@@ -183,12 +210,12 @@ class SourceCoordinator:
                                 sync["source_feeds"],
                                 self.settings.ingestion_parallel_yahoo,
                             )
+                            self._track_plan(plan)
                             for key in pending_sync:
                                 pending_sync[key] += sync["ticker_sync"][key]
                             next_refresh = now + refresh_interval
                             for code in set(due) - set(plan) - set(active):
                                 due.pop(code)
-                                self._update(code, status="inactive")
                         if maintenance is not None and maintenance.done():
                             try:
                                 maintenance.result()

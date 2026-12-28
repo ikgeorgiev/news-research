@@ -17,7 +17,16 @@ Local-first news and press-release aggregation platform for closed-end funds (CE
 - URL + title-window deduplication and admin maintenance workflows (remap, revalidate, false-positive purge, dedupe)
 - Immutable reader body archives stored in PostgreSQL (`article_bodies`) and served via `GET /api/v1/news/{id}/body` for the in-app article reader
 - Real-time SSE updates via PostgreSQL `LISTEN/NOTIFY` (with adaptive polling fallback) and Web Push (VAPID) notifications
-- Filterable feed UI with watchlists, unread tracking, provider/ticker/search filters, and cursor pagination
+- Watchlists, unread tracking, search, ticker and provider filters, and a saved choice of publication or arrival order
+- A Sources panel with last successful polls, stalled workers, held article checks and saved reader coverage
+
+## Reading the feed
+
+**Latest published** uses the publisher's date. Choose **Recently received** to see late arrivals near the top. A story received at least a day after publication shows both dates. Expand any row to see both timestamps.
+
+Open **Sources** to check current polling and historical article coverage separately. A held check means a headline was saved but the publisher page request stopped. **Excerpt** opens the saved summary. An independently verified copy can still supply an archived article.
+
+Existing installations should run `python migrate.py` from `backend/` before starting the new backend. The development launcher already does this. Migration `20261228_0010` adds per-browser push receipts. The first dispatch imports previous alert positions without replaying the historical feed. See [delivery details and limitations](docs/architecture.md#real-time-delivery--push-notifications).
 
 ## Project Layout
 
@@ -48,7 +57,7 @@ Keep PostgreSQL in Docker and run backend/frontend locally with hot reload:
 
 - `dev.ps1` runs both app helpers in the same PowerShell terminal on Windows. Use `-StartDb` to start Docker's PostgreSQL service and wait for it, or `-DisableScheduler` to skip background polling.
 - `dev-db.ps1` starts only the `db` service (`docker compose up -d db`).
-- `dev-backend.ps1` manages `backend/.venv`, syncs exact pins when stale, ensures the target DB exists, runs `python migrate.py`, and starts Uvicorn. Pass `-DisableScheduler` to disable background polling for one run, or `-Port` / `-BindHost` / `-DbHost` / `-DbPort` to override defaults. If `ADMIN_API_KEY` is blank in `.env`, a temporary undisclosed key is generated.
+- `dev-backend.ps1` manages `backend/.venv`, syncs exact pins when stale, ensures the target DB exists, runs `python migrate.py`, and starts Uvicorn. Hot reload watches `backend/app` only. Restart after changing migrations or environment settings. Pass `-DisableScheduler` to disable background polling for one run, or `-Port` / `-BindHost` / `-DbHost` / `-DbPort` to override defaults. If `ADMIN_API_KEY` is blank in `.env`, a temporary undisclosed key is generated.
 - `dev-frontend.ps1` syncs `frontend/node_modules` via `npm ci` when stale and points `NEXT_PUBLIC_API_BASE` at `http://127.0.0.1:8001` (override with `-Port` / `-ApiBase`).
 - `clean-local.ps1` removes generated build/test caches (`-Dependencies` also removes `backend/.venv` and `frontend/node_modules`).
 
@@ -61,7 +70,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt -r requirements-dev.txt
 python migrate.py
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8001 --timeout-graceful-shutdown 5
+uvicorn app.main:app --reload --reload-dir app --host 127.0.0.1 --port 8001 --timeout-graceful-shutdown 5
 
 # Frontend
 cd frontend
@@ -96,10 +105,10 @@ docker compose --profile monitoring up -d --no-deps prometheus grafana
 
 ### Public
 - `GET /health` — database, scheduler, and listing worker status
-- `GET /api/v1/sources/status` — news sources that stopped delivering; the site shows them in its status bar
+- `GET /api/v1/sources/status` — active sources, polling problems and counts of held article checks
 - `GET /api/v1/tickers` — list active tickers (`?q=` prefix search)
-- `GET /api/v1/news` — cursor-paginated articles (`ticker`, `provider`, `source`, `q`, `from`, `to`, `include_unmapped`, `include_unmapped_from_provider`)
-- `GET /api/v1/news/ids` — cursor-paginated article IDs (`limit`, `cursor`)
+- `GET /api/v1/news` — cursor-paginated articles (`sort=published` or `sort=received`, `ticker`, `provider`, `source`, `q`, `from`, `to`, `include_unmapped`, `include_unmapped_from_provider`)
+- `GET /api/v1/news/ids` — the same filters and order, returning article IDs and read keys (`limit`, `cursor`)
 - `GET /api/v1/news/{id}` — single article detail
 - `GET /api/v1/news/{id}/body` — validated database-archived reader body (never fetches upstream)
 - `GET /api/v1/events/news` — SSE stream for real-time article updates

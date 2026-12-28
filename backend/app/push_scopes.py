@@ -1,4 +1,4 @@
-"""Push subscription scope normalization, watermark tracking, and payload encoding."""
+"""Push eligibility, per-browser receipts and payload encoding."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.article_filters import GENERAL_UNMAPPED_PROVIDER, build_article_query
 from app.config import Settings
-from app.models import Article, ArticleTicker, PushSubscription, Ticker
+from app.models import Article, ArticleTicker, PushReceipt, PushSubscription, Ticker
 from app.query_utils import iter_chunks
 from app.sources import has_republisher_attribution
 from app.utils import sha256_str
@@ -61,7 +61,7 @@ class NormalizedPushWatchlist:
         )
         return PushScopeQuery(
             key=f"watchlist:{self.id}",
-            tickers=self.tickers,
+            tickers=tuple(sorted(self.tickers)),
             provider=self.provider,
             q=self.q,
             include_unmapped_from_provider=(
@@ -101,11 +101,8 @@ class NormalizedPushScopes:
 
 @dataclass(slots=True)
 class PreparedSubscriptionDispatch:
-    scopes_payload: dict[str, Any]
-    stable_watermarks: dict[str, int]
-    advanced_watermarks: dict[str, int]
-    fresh_ids_by_scope: dict[str, list[int]]
-    payload: dict[str, Any] | None
+    watermarks: dict[str, int]
+    payload: dict[str, Any]
 
 
 def _normalize_watchlist_scope(item: dict[str, Any]) -> NormalizedPushWatchlist | None:
@@ -185,21 +182,14 @@ def _scope_max_article_id(db: Session, scope_query: PushScopeQuery) -> int:
     return int(value or 0)
 
 
-def _scope_new_article_ids(
-    db: Session,
-    *,
-    scope_query: PushScopeQuery,
-    after_id: int,
-    limit: int,
-) -> list[int]:
-    query = _build_scope_query(db, scope_query=scope_query)
-    rows = db.execute(
-        query.with_only_columns(Article.id)
-        .where(Article.id > after_id)
-        .order_by(Article.id.asc())
-        .limit(limit)
-    ).all()
-    return [int(article_id) for (article_id,) in rows]
+def unseen_article_ids(db: Session, scope: PushScopeQuery, subscription_id: int | None):
+    # IDs identify articles but say nothing about commit order or when a
+    # post-commit ticker match made an article eligible for this browser.
+    seen = select(PushReceipt.article_id).where(
+        PushReceipt.subscription_id == subscription_id,
+        PushReceipt.article_id == Article.id,
+    ).exists()
+    return _build_scope_query(db, scope_query=scope).with_only_columns(Article.id).where(~seen)
 
 
 def _normalize_last_notified(
@@ -257,6 +247,51 @@ def seed_last_notified_watermarks(
         next_state[scope_query.key] = max_id
         seeded[scope_query.key] = max_id
     return next_state, seeded
+
+
+def _import_legacy_receipts(db: Session, subscription: PushSubscription) -> None:
+    """Preserve existing subscribers' history without swallowing pending alerts."""
+    if subscription.receipts_initialized:
+        return
+    scopes = coerce_normalized_scopes(subscription.alert_scopes_json)
+    cutoffs, _ = seed_last_notified_watermarks(
+        db, scopes=scopes, existing=subscription.last_notified_json,
+        subscription_context=f"subscription_id={subscription.id}",
+    )
+    history = set()
+    for scope in scopes.scope_queries():
+        if cutoff := cutoffs[scope.key]:
+            history.update(db.scalars(unseen_article_ids(db, scope, subscription.id).where(Article.id <= cutoff)))
+    db.add_all(PushReceipt(subscription=subscription, article_id=key) for key in history)
+    subscription.last_notified_json = cutoffs
+    subscription.receipts_initialized = True
+    db.flush()
+
+
+def configure_push_scopes(db: Session, subscription: PushSubscription, scopes: dict[str, Any]) -> dict[str, int]:
+    """Start new filters at their visible snapshot. Preserve already pending matches."""
+    previous = {}
+    if subscription.id is not None and subscription.active:
+        _import_legacy_receipts(db, subscription)
+        previous = {s.key: s for s in coerce_normalized_scopes(subscription.alert_scopes_json).scope_queries()}
+    current = coerce_normalized_scopes(scopes).scope_queries()
+    added = [scope for scope in current if previous.get(scope.key) != scope]
+    watermarks = {s.key: subscription.last_notified_json.get(s.key, 0) for s in current if s not in added}
+    seeded = {}
+    if added:
+        history = set()
+        for scope in added:
+            history.update(db.scalars(unseen_article_ids(db, scope, subscription.id)))
+            seeded[scope.key] = _scope_max_article_id(db, scope)
+        for scope in previous.values():
+            if not history:
+                break
+            history.difference_update(db.scalars(unseen_article_ids(db, scope, subscription.id)))
+        db.add_all(PushReceipt(subscription=subscription, article_id=key) for key in history)
+    subscription.receipts_initialized = True
+    subscription.alert_scopes_json = scopes
+    subscription.last_notified_json = {**watermarks, **seeded}
+    return seeded
 
 
 def _article_tickers_map(db: Session, article_ids: list[int]) -> dict[int, list[str]]:
@@ -325,52 +360,28 @@ def prepare_subscription_dispatch(
     settings: Settings,
     subscription: PushSubscription,
 ) -> PreparedSubscriptionDispatch | None:
-    scopes = coerce_normalized_scopes(subscription.alert_scopes_json)
-    scope_queries = scopes.scope_queries()
-    if not scope_queries:
-        subscription.alert_scopes_json = scopes.to_payload()
-        return None
-
-    stable_watermarks, _ = seed_last_notified_watermarks(
-        db,
-        scopes=scopes,
-        existing=subscription.last_notified_json,
-        subscription_context=f"subscription_id={subscription.id}",
-    )
-    advanced_watermarks = dict(stable_watermarks)
-    article_ids: set[int] = set()
-    fresh_ids_by_scope: dict[str, list[int]] = {}
-    touched_scope_keys: list[str] = []
-
+    _import_legacy_receipts(db, subscription)
+    scope_queries = coerce_normalized_scopes(subscription.alert_scopes_json).scope_queries()
+    watermarks = dict(subscription.last_notified_json)
+    # A browser can match many scopes. Limit the union, and only advance
+    # compatibility counters for IDs actually included in this delivery.
+    matches: dict[int, list[str]] = {}
     for scope_query in scope_queries:
-        previous = int(stable_watermarks.get(scope_query.key, 0) or 0)
-        fresh_ids = _scope_new_article_ids(
-            db,
-            scope_query=scope_query,
-            after_id=previous,
-            limit=settings.push_max_per_cycle,
-        )
-        if not fresh_ids:
-            continue
-        article_ids.update(fresh_ids)
-        fresh_ids_by_scope[scope_query.key] = fresh_ids
-        touched_scope_keys.append(scope_query.key)
+        for article_id in db.scalars(
+            unseen_article_ids(db, scope_query, subscription.id).order_by(Article.id).limit(settings.push_max_per_cycle)
+        ):
+            matches.setdefault(article_id, []).append(scope_query.key)
 
-    payload = None
-    if article_ids:
-        payload = build_push_payload(
-            db,
-            article_ids=sorted(article_ids, reverse=True),
-            scope_keys=sorted(set(touched_scope_keys)),
-        )
-
-    return PreparedSubscriptionDispatch(
-        scopes_payload=scopes.to_payload(),
-        stable_watermarks=stable_watermarks,
-        advanced_watermarks=advanced_watermarks,
-        fresh_ids_by_scope=fresh_ids_by_scope,
-        payload=payload or None,
-    )
+    if not matches:
+        return None
+    article_ids = sorted(matches)[:settings.push_max_per_cycle]
+    touched_scope_keys = set()
+    for article_id in article_ids:
+        for key in matches[article_id]:
+            watermarks[key] = max(watermarks.get(key, 0), article_id)
+            touched_scope_keys.add(key)
+    payload = build_push_payload(db, article_ids=article_ids, scope_keys=sorted(touched_scope_keys))
+    return PreparedSubscriptionDispatch(watermarks, payload) if payload else None
 
 
 def build_vapid_sub_claim(raw: str) -> str:

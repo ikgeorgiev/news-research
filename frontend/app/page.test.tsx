@@ -12,7 +12,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...actual,
     fetchNews: vi.fn(),
     fetchNewsIds: vi.fn(),
-    fetchSourceProblems: vi.fn(() => Promise.resolve([])),
+    fetchSourceStatus: vi.fn(() => Promise.resolve({ problems: [], sources: [], coverage: [] })),
     fetchTickers: vi.fn(),
   }
 })
@@ -197,6 +197,30 @@ describe("Page refresh requests", () => {
     }
 
     vi.stubGlobal("EventSource", MockEventSource)
+  })
+
+  it("switches order without reusing a cursor and identifies late stories with an excerpt", async () => {
+    const item = {
+      ...makeNewsItem({ id: 2116, provider: "Business Wire", source: "Business Wire", tickers: ["KF"],
+        readKey: "kf", title: "Fund distribution", summary: "Saved summary." }),
+      first_seen_at: "2026-04-28T12:00:00Z", reader_status: "held" as const,
+    }
+    mockedApi.fetchNews.mockResolvedValue({
+      items: [item], next_cursor: "old", meta: { count: 1, limit: 40, sort: "latest" },
+    })
+    localStorage.setItem("newsSort", "invalid")
+    render(<Page />)
+    const trigger = screen.getByRole("combobox", { name: "Sort news" })
+    expect(trigger).toHaveValue("published")
+    expect(await screen.findByRole("button", { name: "Read excerpt: Fund distribution" })).toHaveTextContent("Excerpt")
+    fireEvent.change(trigger, { target: { value: "received" } })
+    await waitFor(() => expect(mockedApi.fetchNews).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: "received" })
+    ))
+    expect(mockedApi.fetchNews.mock.calls.at(-1)?.[0].cursor).toBeUndefined()
+    expect(await screen.findByText(/Published Apr/)).toHaveAttribute("dateTime", item.published_at)
+    expect(screen.getByText(/^Received .*2026/)).toHaveAttribute("dateTime", item.first_seen_at)
+    expect(mockedLocalStorage.persistValue).toHaveBeenCalledWith("newsSort", "received")
   })
 
   it("uses only the main news request for initial load and manual refresh", async () => {

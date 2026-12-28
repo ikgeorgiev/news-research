@@ -4,12 +4,11 @@ import { usePageController } from "./use-page-controller"
 import { NewsFeedSection } from "./news-feed-section"
 import { BellIcon } from "./page-icons"
 import { ResponsiveNavigation } from "./responsive-navigation"
-import { useSourceProblems } from "./use-source-problems"
+import { SourceMonitor } from "./source-monitor"
 
 export default function Page() {
   const controller = usePageController()
   const { filters, newsFeed, preferences, push, sidebar, triggerRefresh } = controller
-  const sourceProblems = useSourceProblems()
 
   return (
     <div className="deck-root">
@@ -48,6 +47,17 @@ export default function Page() {
               <option key={item} value={item}>{item}</option>
             ))}
           </select>
+
+          <select
+            aria-label="Sort news"
+            className="feed-order"
+            value={newsFeed.sort}
+            onChange={event => newsFeed.changeSort(event.target.value === "received" ? "received" : "published")}
+          >
+            <option value="published">Latest published</option>
+            <option value="received">Recently received</option>
+          </select>
+          <SourceMonitor />
         </section>
 
         <section className="status-strip">
@@ -59,11 +69,6 @@ export default function Page() {
               {newsFeed.items.length !== newsFeed.totalCount ? ` • ${newsFeed.items.length} shown` : ""}
             </span>
             {newsFeed.error && <span className="status-error">Error: {newsFeed.error}</span>}
-            {sourceProblems.length > 0 && (
-              <span role="status" className="status-warning">
-                {sourceProblems.map(({ source, problem }) => `${source}: ${problem}`).join(" • ")}
-              </span>
-            )}
           </div>
 
           {preferences.mounted && (
@@ -87,6 +92,7 @@ export default function Page() {
                       : ""
                 }`}
                 onClick={push.togglePushSubscription}
+                aria-pressed={push.pushSubscribed}
                 title={
                   push.pushSubscribed
                     ? "Disable push notifications"
@@ -125,6 +131,7 @@ export default function Page() {
                 <button
                   className={`icon-button view-mode-button${preferences.viewMode === "list" ? " active" : ""}`}
                   onClick={() => preferences.setViewMode("list")}
+                  aria-pressed={preferences.viewMode === "list"}
                   title="List View"
                 >
                   List
@@ -132,6 +139,7 @@ export default function Page() {
                 <button
                   className={`icon-button view-mode-button${preferences.viewMode === "full" ? " active" : ""}`}
                   onClick={() => preferences.setViewMode("full")}
+                  aria-pressed={preferences.viewMode === "full"}
                   title="Full View"
                 >
                   Full
@@ -154,6 +162,7 @@ export default function Page() {
           nextCursor={newsFeed.nextCursor}
           pendingNewItems={newsFeed.pendingNewItems}
           readKeys={preferences.readKeys}
+          sort={newsFeed.sort}
           toggleRead={preferences.toggleRead}
           toggleSummary={preferences.toggleSummary}
           viewMode={preferences.viewMode}

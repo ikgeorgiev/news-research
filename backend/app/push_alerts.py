@@ -13,7 +13,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Article, PushSubscription
+from app.models import Article, PushReceipt, PushSubscription
 from app.monitoring import record_push_delivery, record_push_delivery_duration, set_push_active_subscriptions
 from app.push_dispatcher import PushAlertDispatcher, push_dispatcher_is_active
 from app.push_scopes import (
@@ -158,14 +158,6 @@ def _process_subscription_alerts(
             db.commit()
             return outcome
 
-        subscription.alert_scopes_json = dispatch.scopes_payload
-        # Keep stable watermark by default; only advance after successful push.
-        subscription.last_notified_json = dispatch.stable_watermarks
-
-        if not dispatch.payload:
-            db.commit()
-            return outcome
-
         started_at = time.perf_counter()
         status, error_text = _send_push_notification(
             settings,
@@ -178,9 +170,11 @@ def _process_subscription_alerts(
         if status == "success":
             outcome.sent += 1
             delivered_article_ids: list[int] = list(dispatch.payload.get("article_ids", []))
-            for scope_key, fresh_ids in dispatch.fresh_ids_by_scope.items():
-                dispatch.advanced_watermarks[scope_key] = max(fresh_ids)
-            subscription.last_notified_json = dispatch.advanced_watermarks
+            db.add_all(
+                PushReceipt(subscription_id=subscription.id, article_id=article_id, sent_at=now_utc)
+                for article_id in delivered_article_ids
+            )
+            subscription.last_notified_json = dispatch.watermarks
             subscription.failure_count = 0
             subscription.last_error = None
             subscription.last_success_at = now_utc
@@ -280,7 +274,7 @@ def check_and_send_alerts(db: Session, settings: Settings) -> dict[str, int]:
 
     for sub_id in snapshot_ids:
         # A user may edit or remove this subscription while earlier ones send.
-        # Lock just this row until its delivery and watermark update finish.
+        # Lock just this row until its delivery and receipt writes finish.
         subscription = db.scalar(
             select(PushSubscription)
             .where(PushSubscription.id == sub_id, PushSubscription.active.is_(True))

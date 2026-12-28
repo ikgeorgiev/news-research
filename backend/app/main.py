@@ -23,6 +23,7 @@ from app.routes.push import push_router
 from app.routes.sse import sse_router
 from app.routes.status import status_router
 from app.scheduler import IngestionScheduler, get_scheduler, set_scheduler
+from app.source_health import listing_problem, listing_snapshots, polling_problems
 from app.sse import SSEBroadcaster, SSEConnectionLimiter
 from app.ticker_loader import load_tickers_from_csv
 from migrate import assert_schema_at_head
@@ -165,12 +166,8 @@ def health():
         "status": "ok" if ok else "degraded",
         "time": datetime.now(timezone.utc).isoformat(),
     }
-    fc = getattr(app.state, "financialcontent_worker", None)
-    if fc is not None:
-        payload["financialcontent"] = fc.snapshot()
-    marketminute = getattr(app.state, "marketminute_worker", None)
-    if marketminute is not None:
-        payload["marketminute"] = marketminute.snapshot()
+    for name, snapshot in listing_snapshots(app.state).items():
+        payload[name.lower()] = snapshot
     scheduler = get_scheduler()
     if scheduler is not None:
         payload["ingestion"] = scheduler.snapshot()
@@ -182,7 +179,14 @@ def health():
 
 @app.get("/metrics", include_in_schema=False)
 def metrics():
-    payload, content_type = render_metrics()
+    scheduler = get_scheduler()
+    snapshot = scheduler.snapshot() if scheduler is not None else None
+    now = datetime.now(timezone.utc)
+    problems = polling_problems(snapshot, now)
+    for name, listing in listing_snapshots(app.state).items():
+        if problem := listing_problem(listing, now):
+            problems[name.lower()] = problem
+    payload, content_type = render_metrics(problems)
     return Response(content=payload, media_type=content_type)
 
 

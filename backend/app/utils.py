@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from dateutil import parser as dt_parser
@@ -195,24 +195,32 @@ def parse_datetime(value: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-def encode_cursor(published_at: datetime, article_id: int) -> str:
+NewsSort = Literal["published", "received"]
+
+
+def _cursor_field(sort: NewsSort) -> str:
+    # Keep previously issued publication cursors valid.
+    return "first_seen_at" if sort == "received" else "published_at"
+
+
+def encode_cursor(timestamp: datetime, article_id: int, *, sort: NewsSort = "published") -> str:
     payload = {
-        "published_at": published_at.isoformat(),
+        _cursor_field(sort): timestamp.isoformat(),
         "id": article_id,
     }
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("utf-8")
 
 
-def decode_cursor(cursor: str) -> tuple[datetime, int] | None:
-    if not cursor:
+def decode_cursor(cursor: str, *, sort: NewsSort = "published") -> tuple[datetime, int] | None:
+    if not cursor or len(cursor) > 512:
         return None
     try:
         raw = base64.urlsafe_b64decode(cursor.encode("utf-8"))
         payload = json.loads(raw)
-        dt = parse_datetime(payload["published_at"])
+        dt = parse_datetime(payload[_cursor_field(sort)])
         article_id = int(payload["id"])
-        if dt is None:
+        if dt is None or not 0 < article_id <= 2**63 - 1:
             return None
         return dt, article_id
     except Exception:
