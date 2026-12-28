@@ -7,7 +7,7 @@ Local-first news and press-release aggregation platform for closed-end funds (CE
 - **Backend:** FastAPI + SQLAlchemy + Alembic + `httpx` (HTTP/2) + `trafilatura`
 - **Frontend:** Next.js 16 (App Router) + React 19
 - **Database:** PostgreSQL 16 (SQLite fallback for unit tests)
-- **Sources:** Yahoo Finance, PR Newswire, GlobeNewswire, Business Wire, plus opt-in FinancialContent and Free Discovery workers
+- **Sources:** Yahoo Finance, PR Newswire, GlobeNewswire, Business Wire, plus opt-in FinancialContent and MarketMinute workers
 - **Observability:** Prometheus + Grafana (optional Docker Compose profile)
 
 ## Key Features
@@ -95,7 +95,7 @@ docker compose --profile monitoring up -d --no-deps prometheus grafana
 ## API Endpoints
 
 ### Public
-- `GET /health` — database, scheduler, and optional discovery worker status
+- `GET /health` — database, scheduler, and listing worker status
 - `GET /api/v1/tickers` — list active tickers (`?q=` prefix search)
 - `GET /api/v1/news` — cursor-paginated articles (`ticker`, `provider`, `source`, `q`, `from`, `to`, `include_unmapped`, `include_unmapped_from_provider`)
 - `GET /api/v1/news/ids` — cursor-paginated article IDs (`limit`, `cursor`)

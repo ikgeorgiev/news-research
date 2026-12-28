@@ -95,15 +95,11 @@ class Settings(BaseSettings):
         description="How often to run raw_feed_items pruning (0 disables auto-prune).",
     )
 
-    # Production FC is opt-in; importing reviewed controls is required before HTTP.
     source_enable_financialcontent: bool = False
     source_enable_financialcontent_gnw: bool = False
     source_enable_marketminute: bool = False
     source_enable_marketminute_gnw: bool = False
     marketminute_state_path: str = str(Path(__file__).resolve().parents[2] / "data" / "marketminute.sqlite")
-    source_enable_free_discovery: bool = False
-    free_discovery_state_path: str = str(Path(__file__).resolve().parents[2] / "data" / "free-discovery.sqlite")
-    gnw_custom_feeds_path: str | None = None
     financialcontent_state_path: str = str(Path(__file__).resolve().parents[2] / "data" / "financialcontent.sqlite")
 
     source_enable_yahoo: bool = True

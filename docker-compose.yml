@@ -29,7 +29,6 @@ services:
       TICKERS_CSV_PATH: /app/data/cef_tickers.csv
       FINANCIALCONTENT_STATE_PATH: /app/data/financialcontent.sqlite
       MARKETMINUTE_STATE_PATH: /app/data/marketminute.sqlite
-      FREE_DISCOVERY_STATE_PATH: /app/data/free-discovery.sqlite
     volumes:
       - ./data:/app/data
     depends_on:

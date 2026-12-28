@@ -12,7 +12,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.article_enrichment import ArticleEnrichmentWorker
 from app.financialcontent.runtime import FinancialContentWorker, MarketMinuteWorker
-from app.free_news import FreeDiscoveryWorker
 from app.database import db_health_check, get_session_factory
 from app.ingestion import sync_runtime_state
 from app.monitoring import observe_http_request, render_metrics
@@ -103,14 +102,10 @@ async def lifespan(app: FastAPI):
         marketminute_worker = MarketMinuteWorker(settings, session_factory)
         cleanup.callback(marketminute_worker.stop)
         marketminute_worker.start()
-        free_discovery = FreeDiscoveryWorker(settings)
-        cleanup.callback(free_discovery.stop)
-        free_discovery.start()
 
         for name, resource in (
             ("financialcontent_worker", financialcontent_worker),
             ("marketminute_worker", marketminute_worker),
-            ("free_discovery_worker", free_discovery),
             ("sse_broadcaster", broadcaster),
             ("sse_connection_limiter", SSEConnectionLimiter(settings.sse_max_connections_per_ip)),
             ("push_alert_dispatcher", push_dispatcher),
@@ -181,9 +176,6 @@ def health():
     scheduler = get_scheduler()
     if scheduler is not None:
         payload["ingestion"] = scheduler.snapshot()
-    discovery = getattr(app.state, "free_discovery_worker", None)
-    if discovery is not None:
-        payload["free_discovery"] = discovery.snapshot()
     return JSONResponse(
         content=payload,
         status_code=status.HTTP_200_OK if ok else status.HTTP_503_SERVICE_UNAVAILABLE,

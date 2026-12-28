@@ -53,18 +53,6 @@ Run `python -m scripts.gnw_category_timing` from `backend` to compare the first 
 With `SOURCE_ENABLE_FINANCIALCONTENT_GNW=true`, the worker also polls FinancialContent’s public GlobeNewswire listing every 60 seconds during its weekday session. The first listing ever read is a baseline. New candidates require fund ticker evidence from the release and a confirmed GlobeNewswire original. The first provider to deliver a verified release keeps attribution in the feed. A FinancialContent discovery displays **FinancialContent · GlobeNewswire**, opens the original publisher link, and uses the existing alert settings.
 - FinancialContent and MarketMinute share these rules. Only the first listing ever read is a baseline, so releases that appear while the app is closed are still checked when it opens, up to four days after publication. A request interrupted by a crash is repeated after the restart. If a worker fails, for example while PostgreSQL restarts, it starts again after 30 seconds.
 
-### Free Discovery (`SOURCE_ENABLE_FREE_DISCOVERY`)
-
-- Opt-in, review-only backup worker (`backend/app/free_news.py`) backed by `data/free-discovery.sqlite` (`FREE_DISCOVERY_STATE_PATH`). Candidates never create production articles or alerts.
-- Polls the Press Release Feed closed-end keyword query (rolling 3-day UTC window, max 100 items) and XAI distribution RSS during weekday 10:00–24:00 Kyiv hours, enforcing a 300s minimum per-host interval, advertised cache lifetimes, `Retry-After`, 15s/1 MiB bounds, and durable refusal holds.
-- Optional user-supplied GlobeNewswire Reader Account RSS feeds can be listed in a JSON file pointed to by `GNW_CUSTOM_FEEDS_PATH` (`{"version": 1, "feeds": [{"url": "...", "provenance": "user_supplied_reader_feed"}]}`).
-- Inspect saved candidates or validate a custom feeds config without network access:
-
-```powershell
-backend\.venv\Scripts\python.exe backend\scripts\free_discovery_report.py report --store data\free-discovery.sqlite --limit 100
-backend\.venv\Scripts\python.exe backend\scripts\free_discovery_report.py check-config path\to\feeds.json
-```
-
 ### MarketMinute live feed
 
 Set `SOURCE_ENABLE_MARKETMINUTE=true` to poll the public Business Wire listing every 60 seconds while the backend scheduler is running. The worker remembers its first listing as a baseline in `data/marketminute.sqlite` and queues newly listed candidates across restarts and midnight. It selects candidates by headline and linked fund symbols, checks the article's headline, timestamp, original Business Wire ID and CEF ticker evidence, and saves release metadata. Releases discovered here show **MarketMinute · Business Wire** in the feed and open the original publisher link. The existing watchlist and alert filters apply. The `marketminute.listing_health` section of `/health` shows the latest poll and any provider backoff.
