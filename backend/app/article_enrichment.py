@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 12
 MAX_AGE = timedelta(days=1)
+CLAIM_SCAN_LIMIT = 32
 BATCH_SIZE = 3
 POLL_SECONDS = 5
 
@@ -70,34 +71,39 @@ class Claim:
 
 def claim_one(factory) -> Claim | None:
     now = utc_now()
-    with factory() as db:
-        row = db.execute(select(ArticleEnrichment, Source.code).join(
-            Source, Source.id == ArticleEnrichment.source_id,
-        ).where(
-            ArticleEnrichment.status.in_(("pending", "running", "notify")),
-            ArticleEnrichment.available_at <= now,
-            Source.enabled.is_(True),
-        ).order_by(ArticleEnrichment.available_at, ArticleEnrichment.article_id)
-          .limit(1).with_for_update(skip_locked=True, of=ArticleEnrichment)).first()
-        if row is None:
-            return None
-        job, code = row
-        notify_only = job.status == "notify"
-        if not notify_only and (job.attempts >= MAX_ATTEMPTS or to_utc(job.created_at) + MAX_AGE <= now):
-            job.status, job.completed_at, job.lease_token = "expired", now, None
-            db.commit()
-            logger.info("article_enrichment_expired article_id=%s", job.article_id)
-            return None
-        token = uuid4().hex
-        job.lease_token = token
-        job.available_at = now + timedelta(seconds=LEASE_SECONDS)
-        if not notify_only:
-            job.status = "running"
-            job.attempts += 1
-        claim = Claim(job.article_id, code, job.page_url, job.feed_url, token,
-                      notify_only, to_utc(job.created_at))
-        db.commit()
-        return claim
+    # Expired work must not look like an empty queue. Clear a bounded prefix
+    # and lease the first usable row, releasing all locks before the request.
+    with factory() as db, db.begin():
+        next_due = (
+            select(ArticleEnrichment, Source.code)
+            .join(Source, Source.id == ArticleEnrichment.source_id)
+            .where(
+                ArticleEnrichment.status.in_(("pending", "running", "notify")),
+                ArticleEnrichment.available_at <= now,
+                Source.enabled.is_(True),
+            )
+            .order_by(ArticleEnrichment.available_at, ArticleEnrichment.article_id)
+            .limit(1).with_for_update(skip_locked=True, of=ArticleEnrichment)
+        )
+        for _ in range(CLAIM_SCAN_LIMIT):
+            row = db.execute(next_due).first()
+            if row is None:
+                return None
+            job, code = row
+            notify_only = job.status == "notify"
+            queued = to_utc(job.created_at)
+            if not notify_only and (job.attempts >= MAX_ATTEMPTS or queued + MAX_AGE <= now):
+                job.status, job.completed_at, job.lease_token = "expired", now, None
+                db.flush()  # Sessions disable autoflush. Advance to the next due job.
+                logger.info("article_enrichment_expired article_id=%s", job.article_id)
+                continue
+            job.lease_token = uuid4().hex
+            job.available_at = now + timedelta(seconds=LEASE_SECONDS)
+            if not notify_only:
+                job.status = "running"
+                job.attempts += 1
+            return Claim(job.article_id, code, job.page_url, job.feed_url, job.lease_token, notify_only, queued)
+    return None
 
 
 def _deliver_notification(factory, claim):
