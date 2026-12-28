@@ -12,12 +12,12 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import httpx
-from sqlalchemy import and_, delete, select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app import http_client
-from app.models import FeedPollState, IngestionRun, RawFeedItem, Ticker
+from app.models import FeedPollState, RawFeedItem, Ticker
 from app.ticker_loader import load_tickers_from_csv
 
 
@@ -333,41 +333,6 @@ def _load_tickers_from_csv_if_changed(db: Session, csv_path: str) -> dict[str, i
     with _tickers_csv_mtime_cache_lock:
         _tickers_csv_mtime_cache[csv_path] = mtime
     return stats
-
-
-def reconcile_stale_ingestion_runs(
-    db: Session,
-    *,
-    stale_after_seconds: int,
-    now: datetime | None = None,
-) -> int:
-    if stale_after_seconds <= 0:
-        return 0
-
-    current_time = now or datetime.now(timezone.utc)
-    cutoff = current_time - timedelta(seconds=stale_after_seconds)
-    stale_runs = db.scalars(
-        select(IngestionRun).where(
-            and_(
-                IngestionRun.status == "running",
-                IngestionRun.finished_at.is_(None),
-                IngestionRun.started_at <= cutoff,
-            )
-        )
-    ).all()
-    if not stale_runs:
-        return 0
-
-    reason = (
-        f"Marked failed after exceeding stale run timeout ({stale_after_seconds}s)."
-    )
-    for run in stale_runs:
-        run.status = "failed"
-        run.finished_at = current_time
-        if not (run.error_text or "").strip():
-            run.error_text = reason
-    db.commit()
-    return len(stale_runs)
 
 
 def prune_raw_feed_items(

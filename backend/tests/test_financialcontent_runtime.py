@@ -292,3 +292,20 @@ def test_worker_starts_when_a_closing_copy_releases_its_lock(tmp_path, monkeypat
     monkeypatch.setattr(worker, '_run', run)
     worker._thread_main()
     assert held.closed and worker.store is not None
+
+
+def test_worker_remembers_when_a_listing_began_to_fail(store, monkeypatch):
+    worker = runtime.FinancialContentWorker(SimpleNamespace(), None)
+    worker.store = store
+    clock = [1000.0]
+    monkeypatch.setattr(runtime.time, 'time', lambda: clock[0])
+    answers = iter([500, 503, 304])
+
+    async def poll():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(next(answers)))) as client:
+            await worker.poll_listing(client, ROUTE, LISTING, 30, CTX)
+
+    for expected in ({ROUTE: 1000.0}, {ROUTE: 1000.0}, {}):
+        asyncio.run(poll())
+        assert worker.failing_since == expected
+        clock[0] += 120

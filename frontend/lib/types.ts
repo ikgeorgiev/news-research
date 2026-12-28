@@ -37,6 +37,11 @@ export type NewsIdsResponse = {
   next_cursor: string | null
 }
 
+export type SourceProblem = {
+  source: string
+  problem: string
+}
+
 export type TickerItem = {
   symbol: string
   fund_name: string | null

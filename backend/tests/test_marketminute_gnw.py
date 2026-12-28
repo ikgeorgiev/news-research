@@ -106,7 +106,7 @@ def test_financialcontent_requires_scoped_wire_title_and_timestamp(worker):
         fc_listing([fc_card(relative), fc_card(FC_URL + "-wrong").replace(fc.LISTING, "/other")]).encode()
     )
     assert links == [dict(item, quote_symbols=["BGX"])]
-    assert GNW_ROUTE not in FinancialContentWorker(SimpleNamespace(), worker.factory).enabled_routes()
+    assert GNW_ROUTE not in FinancialContentWorker(SimpleNamespace(source_enable_financialcontent_gnw=False), worker.factory).enabled_routes()
     markup = fc_article()
     for changed in (
         markup.replace(fc.LISTING.encode(), b"https://example.org/news/provider/gnwcq"),

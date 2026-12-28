@@ -21,6 +21,7 @@ from app.routes.admin import admin_router
 from app.routes.news import news_router
 from app.routes.push import push_router
 from app.routes.sse import sse_router
+from app.routes.status import status_router
 from app.scheduler import IngestionScheduler, get_scheduler, set_scheduler
 from app.sse import SSEBroadcaster, SSEConnectionLimiter
 from app.ticker_loader import load_tickers_from_csv
@@ -64,9 +65,6 @@ async def lifespan(app: FastAPI):
         with session_factory() as db:
             runtime_sync = sync_runtime_state(db, settings, ticker_loader=load_tickers_from_csv)
             logger.info("Ticker load stats: %s", runtime_sync["ticker_sync"])
-            stale_runs_fixed = runtime_sync["stale_runs_fixed"]
-            if stale_runs_fixed:
-                logger.warning("Marked %s stale ingestion runs as failed at startup", stale_runs_fixed)
 
         page_access_store = PageAccessStore.for_database(settings.database_url)
         cleanup.callback(page_access_store.close)
@@ -192,3 +190,4 @@ app.include_router(news_router, prefix=settings.api_prefix)
 app.include_router(admin_router, prefix=settings.api_prefix)
 app.include_router(push_router, prefix=settings.api_prefix)
 app.include_router(sse_router, prefix=settings.api_prefix)
+app.include_router(status_router, prefix=settings.api_prefix)

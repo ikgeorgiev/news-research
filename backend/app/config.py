@@ -42,19 +42,17 @@ class Settings(BaseSettings):
     ingest_cooldown_seconds: float = Field(default=2.0, ge=0.0)
 
     scheduler_enabled: bool = True
-    ingestion_independent_sources: bool = True
     source_plan_refresh_seconds: float = Field(default=30.0, ge=1.0)
     ingestion_maintenance_seconds: float = Field(default=60.0, ge=1.0)
     postcommit_enrichment_enabled: bool = True
     admin_api_key: str | None = None
     ingestion_advisory_lock_key: int = 1_715_171_517
     migration_advisory_lock_key: int = 1_715_171_519
-    ingestion_stale_run_timeout_seconds: int = Field(default=3600, ge=60, le=172800)
     ingestion_max_workers: int = Field(
         default=4,
         ge=1,
         le=32,
-        description="Max parallel workers for feed ingestion (Postgres only).",
+        description="How many sources may be polled at the same time (PostgreSQL only).",
     )
     ingestion_parallel_yahoo: bool = Field(
         default=False,
@@ -85,7 +83,6 @@ class Settings(BaseSettings):
         description="Maximum delay for per-feed exponential failure backoff.",
     )
     raw_feed_retention_days: int = Field(default=30, ge=1, le=3650)
-    ingestion_run_detail_days: int = Field(default=2, ge=0, le=3650)
     raw_feed_prune_batch_size: int = Field(default=5000, ge=100, le=50000)
     raw_feed_prune_max_batches: int = Field(default=5, ge=1, le=100)
     raw_feed_prune_interval_seconds: int = Field(

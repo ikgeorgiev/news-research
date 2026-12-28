@@ -16,13 +16,14 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.feed_runtime import _load_tickers_from_csv_if_changed
 from app.ingestion import (
-    maintain_feed_history,
+    prune_feed_history,
     run_feed_ingestion,
     run_post_ingestion_remaps,
     run_push_alerts,
     run_stale_revalidation,
     sync_runtime_state,
 )
+from app.ingestion_history import RoutinePolls
 from app.monitoring import record_ingestion_failure, record_ingestion_success
 from app.sources import SourceFeed
 
@@ -65,9 +66,9 @@ class SourceCoordinator:
         self.settings = settings
         self.factory = session_factory
         self.stop = stop
+        self._routine_polls = RoutinePolls()
         self._state_lock = threading.Lock()
         self._state: dict[str, Any] = {
-            "mode": "independent_sources",
             "status": "starting",
             "sources": {},
         }
@@ -88,10 +89,6 @@ class SourceCoordinator:
     def _poll(self, scheduled: ScheduledSource) -> float:
         key = scheduled.key if isinstance(scheduled, ScheduledChunk) else scheduled.code
         source = scheduled.source if isinstance(scheduled, ScheduledChunk) else scheduled
-        # The outer executor owns the worker budget. Feeds on one source remain
-        # serial, including issuer feeds sharing its host and durable controls.
-        settings = copy.copy(self.settings)
-        settings.ingestion_max_workers = 1
         started = time.perf_counter()
         self._update(
             key,
@@ -103,27 +100,21 @@ class SourceCoordinator:
             with self.factory() as db:
                 feeds, seen, inserted, failed, notify_failed = run_feed_ingestion(
                     db,
-                    settings,
+                    self.settings,
                     source_feeds=[source],
                     should_stop=self.stop.is_set,
                 )
-                pushes = run_push_alerts(
+                run_push_alerts(
                     db,
-                    settings,
+                    self.settings,
                     total_inserted=inserted,
                     notify_failed=notify_failed,
                 )
-            result = {
-                "total_feeds": len(feeds),
-                "total_items_seen": seen,
-                "total_items_inserted": inserted,
-                "failed_feeds": failed,
-                "ticker_sync": dict(EMPTY_SYNC),
-                "source_remaps": [],
-                "feeds": feeds,
-                "push_alerts": pushes,
-            }
-            record_ingestion_success(result, time.perf_counter() - started)
+            self._routine_polls.add(feeds)
+            record_ingestion_success(
+                {"total_items_seen": seen, "total_items_inserted": inserted, "failed_feeds": failed},
+                time.perf_counter() - started,
+            )
             statuses: dict[str, int] = {}
             for feed in feeds:
                 status = str(feed.get("status", "unknown"))
@@ -155,13 +146,14 @@ class SourceCoordinator:
             if not self.stop.is_set():
                 run_stale_revalidation(db, self.settings)
             if not self.stop.is_set():
-                maintain_feed_history(db, self.settings)
+                prune_feed_history(db, self.settings)
+            self._routine_polls.save(db)
 
     def run(self, heartbeat: Callable[[], None] = lambda: None) -> None:
         workers = max(1, self.settings.ingestion_max_workers)
         cooldown = max(0.0, self.settings.ingest_cooldown_seconds)
-        refresh_interval = max(1.0, getattr(self.settings, "source_plan_refresh_seconds", 30.0))
-        maintenance_interval = max(1.0, getattr(self.settings, "ingestion_maintenance_seconds", 60.0))
+        refresh_interval = max(1.0, self.settings.source_plan_refresh_seconds)
+        maintenance_interval = max(1.0, self.settings.ingestion_maintenance_seconds)
         active: dict[str, Future[float]] = {}
         due: dict[str, float] = {}
         plan: dict[str, ScheduledSource] = {}
@@ -189,7 +181,7 @@ class SourceCoordinator:
                             sync = self._plan()
                             plan = source_plan(
                                 sync["source_feeds"],
-                                getattr(self.settings, "ingestion_parallel_yahoo", False),
+                                self.settings.ingestion_parallel_yahoo,
                             )
                             for key in pending_sync:
                                 pending_sync[key] += sync["ticker_sync"][key]
@@ -228,3 +220,11 @@ class SourceCoordinator:
                     self._update(status="draining")
         finally:
             self._update(status="stopped")
+            self._save_remaining_polls()
+
+    def _save_remaining_polls(self) -> None:
+        try:
+            with self.factory() as db:
+                self._routine_polls.save(db)
+        except Exception:
+            logger.exception("Could not save the last routine poll counts")

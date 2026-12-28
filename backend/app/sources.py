@@ -388,7 +388,7 @@ def build_source_feeds(settings: Settings, db: Session, *, now: datetime | None 
                 article_source_name="GlobeNewswire",
                 published_after=settings.guggenheim_issuer_feed_start,
             ))
-        category_start = getattr(settings, "globenewswire_category_start", None)
+        category_start = settings.globenewswire_category_start
         if category_start and category_start <= (now or datetime.now(timezone.utc)):
             gnw_feeds.extend(
                 FeedDef(url=url, article_source_name="GlobeNewswire", published_after=category_start)
@@ -413,14 +413,14 @@ def build_source_feeds(settings: Settings, db: Session, *, now: datetime | None 
             )
         )
 
-    if getattr(settings, 'source_enable_financialcontent', False):
+    if settings.source_enable_financialcontent:
         # The application-owned FC worker handles bounded HTML discovery/body work.
         source_feeds.append(SourceFeed(
             code="financialcontent", name="FinancialContent",
             base_url="https://markets.chroniclejournal.com", feeds=[],
         ))
 
-    if getattr(settings, "source_enable_marketminute", False):
+    if settings.source_enable_marketminute:
         source_feeds.append(SourceFeed(
             code="marketminute", name=MARKETMINUTE_NAME, base_url=MARKETMINUTE_BASE, feeds=[],
         ))

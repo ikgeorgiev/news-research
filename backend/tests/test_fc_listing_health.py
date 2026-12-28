@@ -236,7 +236,7 @@ def test_worker_retains_refusal_metadata_with_one_request_and_never_reads_error_
             stream=UnreadBody(),
         )
 
-    worker = runtime.FinancialContentWorker(SimpleNamespace(), None)
+    worker = runtime.FinancialContentWorker(SimpleNamespace(source_enable_financialcontent_gnw=False), None)
     worker.store = store
     worker.stop_event.set()
 
@@ -257,7 +257,7 @@ def test_worker_snapshot_includes_route_health_without_starting_any_request(stor
     for route in [BW, FRANKLIN]:
         assert store.begin_listing(route, now=100, interval=60) is not None
         store.finish_listing(route, status=410, now=101)
-    worker = runtime.FinancialContentWorker(SimpleNamespace(), None)
+    worker = runtime.FinancialContentWorker(SimpleNamespace(source_enable_financialcontent_gnw=False), None)
     worker.store = store
     worker.source_enabled = False
     monkeypatch.setattr(

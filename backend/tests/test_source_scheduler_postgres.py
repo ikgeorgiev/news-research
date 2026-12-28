@@ -102,7 +102,9 @@ def test_actual_ingestion_repolls_bw_while_gnw_is_slow(pg, monkeypatch):
         assert slow_started.wait(3)
         assert fast_repeated.wait(3), scheduler.snapshot()
         assert sum(count for url, count in counts.items() if "globenewswire.com" in url) == 1
-        assert scheduler.run_once() is None
+        second_owner = []
+        IngestionScheduler(settings, factory)._run_with_global_lock(second_owner.append)
+        assert second_owner == []
     finally:
         release.set()
         scheduler.shutdown()

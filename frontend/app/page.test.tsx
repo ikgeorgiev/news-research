@@ -12,6 +12,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...actual,
     fetchNews: vi.fn(),
     fetchNewsIds: vi.fn(),
+    fetchSourceProblems: vi.fn(() => Promise.resolve([])),
     fetchTickers: vi.fn(),
   }
 })

@@ -353,7 +353,7 @@
           "refId": "A"
         }
       ],
-      "title": "Latest Feed Runs",
+      "title": "Latest Feed Inserts and Failures",
       "type": "table"
     },
     {

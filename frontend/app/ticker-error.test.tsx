@@ -10,6 +10,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...actual,
     fetchNews: vi.fn(),
     fetchNewsIds: vi.fn(),
+    fetchSourceProblems: vi.fn(() => Promise.resolve([])),
     fetchTickers: vi.fn(),
   }
 })
@@ -73,5 +74,19 @@ describe("ticker selector errors", () => {
     await waitFor(() => expect(mockedApi.fetchNews).toHaveBeenCalled())
     expect(await screen.findByText("Ticker list unavailable")).toBeInTheDocument()
     expect(screen.getAllByRole("combobox")[0]).toHaveValue("")
+  })
+})
+
+describe("source warnings", () => {
+  it("names a source that stopped delivering", async () => {
+    mockedApi.fetchTickers.mockResolvedValue({ items: [], total: 0 })
+    mockedApi.fetchSourceProblems.mockResolvedValueOnce([
+      { source: "Business Wire", problem: "not answering" },
+      { source: "FinancialContent", problem: "1 of 3 pages not answering" },
+    ])
+    render(<Page />)
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Business Wire: not answering • FinancialContent: 1 of 3 pages not answering",
+    )
   })
 })

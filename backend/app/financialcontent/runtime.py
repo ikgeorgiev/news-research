@@ -138,10 +138,11 @@ class FinancialContentWorker:
         self.thread: threading.Thread | None = None
         self.store: Store | None = None
         self.source_enabled = False
+        self.failing_since: dict[str, float] = {}
         self.state: dict[str, Any] = {"status": "disabled", "production": True}
 
     def start(self) -> None:
-        if not (self.settings.scheduler_enabled and getattr(self.settings, f"source_enable_{self.source_code}", False)):
+        if not (self.settings.scheduler_enabled and getattr(self.settings, f"source_enable_{self.source_code}")):
             return
         if self.thread and self.thread.is_alive():
             return
@@ -161,7 +162,7 @@ class FinancialContentWorker:
 
     def enabled_routes(self, now: datetime | None = None) -> dict[str, str]:
         routes = dict(REPUBLISHER_ROUTES)
-        if getattr(self.settings, "source_enable_financialcontent_gnw", False):
+        if self.settings.source_enable_financialcontent_gnw:
             routes[GNW_ROUTE] = GNW_LISTING
         return routes
 
@@ -249,6 +250,7 @@ class FinancialContentWorker:
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "next_cutoff": cutoff.isoformat() if cutoff else None,
                 "queue": controls["counts"],
+                "failing_since": dict(self.failing_since),
                 "listing_health": listing_health(
                     controls,
                     self.enabled_routes(now),
@@ -287,6 +289,10 @@ class FinancialContentWorker:
             if status == 429 or metadata.get("retry-after")
             else 0.0
         )
+        if status in (200, 304) and error is None:
+            self.failing_since.pop(route, None)
+        else:
+            self.failing_since.setdefault(route, received)
         self.store.finish_listing(
             route,
             status=status,
@@ -411,7 +417,7 @@ class MarketMinuteWorker(FinancialContentWorker):
 
     def enabled_routes(self, now: datetime | None = None) -> dict[str, str]:
         routes = {marketminute.ROUTE: marketminute.LISTING}
-        if getattr(self.settings, "source_enable_marketminute_gnw", False):
+        if self.settings.source_enable_marketminute_gnw:
             routes[marketminute.GNW_ROUTE] = marketminute.GNW_LISTING
         return routes
 

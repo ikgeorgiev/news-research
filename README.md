@@ -96,6 +96,7 @@ docker compose --profile monitoring up -d --no-deps prometheus grafana
 
 ### Public
 - `GET /health` — database, scheduler, and listing worker status
+- `GET /api/v1/sources/status` — news sources that stopped delivering; the site shows them in its status bar
 - `GET /api/v1/tickers` — list active tickers (`?q=` prefix search)
 - `GET /api/v1/news` — cursor-paginated articles (`ticker`, `provider`, `source`, `q`, `from`, `to`, `include_unmapped`, `include_unmapped_from_provider`)
 - `GET /api/v1/news/ids` — cursor-paginated article IDs (`limit`, `cursor`)
@@ -111,7 +112,6 @@ docker compose --profile monitoring up -d --no-deps prometheus grafana
 Generate VAPID keys with `python -m app.vapid_keygen` (from `backend/`) and set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_CONTACT_EMAIL` in `.env`.
 
 ### Admin (`X-API-Key` header required)
-- `POST /api/v1/admin/ingest/run-once` — trigger one ingestion cycle
 - `GET /api/v1/admin/ingest/status` — recent ingestion run history
 - `GET /api/v1/admin/ingest/daily?days=30` — UTC daily totals by source (1–366 days)
 - `POST /api/v1/admin/tickers/reload` — reload `data/cef_tickers.csv` and remap recent unmapped articles

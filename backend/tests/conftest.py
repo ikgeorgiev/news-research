@@ -57,26 +57,37 @@ def disposable_postgres_url():
 
 
 @pytest.fixture
-def disposable_postgres_engine(disposable_postgres_url):
+def disposable_postgres_schema_url(disposable_postgres_url) -> Iterator[str]:
     """Isolate real row-lock and notification tests from all other tables."""
     schema = "cef_test_" + uuid4().hex
     admin = create_engine(disposable_postgres_url)
-    engine = create_engine(disposable_postgres_url, connect_args={
-        "connect_timeout": 5,
-        "options": f"-c search_path={schema} -c statement_timeout=5000 -c lock_timeout=4000",
-    })
     try:
         with admin.begin() as conn:
             conn.execute(CreateSchema(schema))
         try:
-            Base.metadata.create_all(engine)
-            yield engine
+            # No spaces: SQLAlchemy writes them as "+", which libpq does not decode.
+            yield disposable_postgres_url.update_query_dict(
+                {"options": f"-csearch_path={schema}"}
+            ).render_as_string(hide_password=False)
         finally:
-            engine.dispose()
             with admin.begin() as conn:
                 conn.execute(DropSchema(schema, cascade=True))
     finally:
         admin.dispose()
+
+
+@pytest.fixture
+def disposable_postgres_engine(disposable_postgres_schema_url):
+    schema_option = make_url(disposable_postgres_schema_url).query["options"]
+    engine = create_engine(disposable_postgres_schema_url, connect_args={
+        "connect_timeout": 5,
+        "options": f"{schema_option} -c statement_timeout=5000 -c lock_timeout=4000",
+    })
+    try:
+        Base.metadata.create_all(engine)
+        yield engine
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture()

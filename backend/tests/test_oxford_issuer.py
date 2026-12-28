@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app import article_ingest, ticker_extraction
 from app.config import Settings
 from app.database import Base
-from app.ingestion import _run_feed_ingestion
+from app.ingestion import run_feed_ingestion
 from app.models import Article, ArticleTicker, FeedPollState, RawFeedItem, Source, Ticker
 from app.sources import build_source_feeds
 from app.ticker_context import load_ticker_context
@@ -94,7 +94,7 @@ def test_normal_cycle_uses_broad_feed_with_legacy_oxford_setting(setup, monkeypa
         return httpx.Response(304, request=httpx.Request('GET', BROAD))
     monkeypatch.setattr(article_ingest, '_fetch_feed_with_retries', saved_broad)
     config = settings()
-    _run_feed_ingestion(db,config,source_feeds=build_source_feeds(config,db))
+    run_feed_ingestion(db,config,source_feeds=build_source_feeds(config,db))
     assert broad_requests == [BROAD]
     assert issuer_requests == [] and body_requests == []
     assert db.scalar(select(func.count()).select_from(RawFeedItem)) == 0
@@ -139,7 +139,7 @@ def test_twenty_saved_items_are_baseline_history(setup,cutoff):
 def test_legacy_setting_does_not_fetch_or_enqueue_history(setup):
     db, _, calls, body_calls, _ = setup
     config = settings(oxford_lane_issuer_feed_start=PUB)
-    _run_feed_ingestion(db,config,source_feeds=build_source_feeds(config,db))
+    run_feed_ingestion(db,config,source_feeds=build_source_feeds(config,db))
     assert not calls and not body_calls
     assert db.scalar(select(func.count()).select_from(RawFeedItem)) == 0
 

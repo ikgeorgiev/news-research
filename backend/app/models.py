@@ -16,7 +16,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -167,22 +166,8 @@ class IngestionRun(Base):
     error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-# Keep the maintenance lookup small even as actionable history accumulates.
-# Use the same fixed predicate in the lookup so prepared queries can use the index.
-ROUTINE_POLL_PREDICATE = text("""
-    finished_at IS NOT NULL AND items_inserted = 0 AND (
-        (status = 'success' AND (error_text IS NULL OR error_text = ''))
-        OR (status = 'skipped_backoff' AND items_seen = 0)
-    )
-""")
-Index(
-    "ix_ingestion_runs_routine", IngestionRun.finished_at,
-    postgresql_where=ROUTINE_POLL_PREDICATE, sqlite_where=ROUTINE_POLL_PREDICATE,
-)
-
-
 class IngestionPollDaily(Base):
-    """Only polls already removed from the detailed run table."""
+    """Polls that found nothing. They have no row in ingestion_runs."""
     __tablename__ = "ingestion_poll_daily"
 
     day: Mapped[date] = mapped_column(Date, primary_key=True)

@@ -159,7 +159,7 @@ def test_bounded_transport(monkeypatch, status, size, expected_error):
 
 
 def test_application_cycle_passes_activation_cutoff(setup, monkeypatch):
-    from app.ingestion import _run_feed_ingestion
+    from app.ingestion import run_feed_ingestion
     import app.issuer_window as issuer_window
 
     class Fixed(datetime):
@@ -180,7 +180,7 @@ def test_application_cycle_passes_activation_cutoff(setup, monkeypatch):
     monkeypatch.setattr(
         article_ingest, "_fetch_feed_with_retries", lambda **_: httpx.Response(304, request=httpx.Request("GET", BROAD))
     )
-    _run_feed_ingestion(db, settings, source_feeds=build_source_feeds(settings, db, now=PUB))
+    run_feed_ingestion(db, settings, source_feeds=build_source_feeds(settings, db, now=PUB))
     assert calls == [ISSUER]
     assert db.scalar(select(func.count()).select_from(RawFeedItem)) == 0
 
