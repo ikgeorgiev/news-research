@@ -150,7 +150,7 @@ def _finish(factory, claim, html, timings=None, page_outcome=None, *, archive_re
             # claim_one reserved one attempt; a control/cache hit made no request.
             job.attempts = max(0, job.attempts - 1)
         if html is None:
-            if page_outcome is not None and page_outcome.kind in {"refused", "unknown_in_flight"}:
+            if page_outcome is not None and page_outcome.kind == "refused":
                 job.status, job.lease_token = "held", None
                 db.commit()
                 return "held", 0

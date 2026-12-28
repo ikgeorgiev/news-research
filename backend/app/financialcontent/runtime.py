@@ -19,7 +19,6 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.financialcontent.catchup import is_second_page
 from app.financialcontent.delivery import IdentityConflict, deliver
 from app.financialcontent.financialcontent_adapter import (
     ArticleUnavailable,
@@ -30,7 +29,13 @@ from app.financialcontent.financialcontent_adapter import (
 )
 from app.financialcontent.health import listing_health
 from app.financialcontent import financialcontent_gnw, globenewswire, marketminute, marketminute_gnw
-from app.financialcontent.listings import GNW_LISTING, GNW_ROUTE, REPUBLISHER_ROUTES, parse_republisher_index
+from app.financialcontent.listings import (
+    GNW_LISTING,
+    GNW_ROUTE,
+    MAX_RELEASE_AGE,
+    REPUBLISHER_ROUTES,
+    parse_republisher_index,
+)
 from app.financialcontent.store import Store
 from app.financialcontent.structured_body import build_reader_document, write_reader_archive
 from app.financialcontent.title_names import load_selection_context
@@ -40,20 +45,20 @@ from app.page_access import retry_deadline
 logger = logging.getLogger(__name__)
 MAX_LISTING_BYTES = 4 * 1024 * 1024
 REQUEST_SECONDS = 15
-
+RESTART_SECONDS = 30
 
 # 02:00 Kyiv is normally 7 PM in New York. Fund releases continue well past 5 PM there.
 LISTING_CLOSE_HOUR = 26
 
 
-def session_window(now: datetime, *, close_hour: int = 24) -> tuple[bool, str, datetime]:
-    """Weekday sessions from 10:00 Kyiv. One that closes after midnight keeps its opening date."""
+def session_window(now: datetime) -> tuple[bool, str, datetime]:
+    """Weekday sessions from 10:00 Kyiv. After midnight a session keeps its opening date."""
     local = now.astimezone(ZoneInfo("Europe/Kyiv"))
     opening_day = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    after_midnight = local.hour < close_hour - 24
+    after_midnight = local.hour < LISTING_CLOSE_HOUR - 24
     if after_midnight:
         opening_day -= timedelta(days=1)
-    cutoff = (opening_day + timedelta(hours=close_hour)).astimezone(timezone.utc)
+    cutoff = (opening_day + timedelta(hours=LISTING_CLOSE_HOUR)).astimezone(timezone.utc)
     active = (
         opening_day.weekday() < 5
         and (after_midnight or local.hour >= 10)
@@ -89,13 +94,8 @@ async def fetch_listing(
     client: httpx.AsyncClient,
     url: str,
     headers: dict[str, str],
-    *,
-    catchup: bool = False,
 ) -> tuple[int, dict[str, str], bytes]:
-    allowed = is_second_page(url) if catchup else url in (
-        *REPUBLISHER_ROUTES.values(), GNW_LISTING, marketminute.LISTING, marketminute.GNW_LISTING
-    )
-    if not allowed:
+    if url not in (*REPUBLISHER_ROUTES.values(), GNW_LISTING, marketminute.LISTING, marketminute.GNW_LISTING):
         raise ValueError("Only the reviewed published listings are allowed")
 
     async def read() -> tuple[int, dict[str, str], bytes]:
@@ -120,7 +120,7 @@ async def fetch_listing(
 
 def validate_recent(entry: dict[str, Any], now: float) -> None:
     published = datetime.fromisoformat(entry["published"])
-    if published.tzinfo is None or not now - 86_400 <= published.timestamp() <= now + 300:
+    if published.tzinfo is None or not now - MAX_RELEASE_AGE <= published.timestamp() <= now + 300:
         raise InvalidArticle("Publication metadata outside the recent-release window")
 
 
@@ -166,24 +166,26 @@ class FinancialContentWorker:
         return routes
 
     def session(self, now: datetime) -> tuple[bool, str, datetime | None]:
-        return session_window(now, close_hour=LISTING_CLOSE_HOUR)
+        return session_window(now)
 
     def _thread_main(self) -> None:
         path = getattr(self.settings, f"{self.source_code}_state_path")
-        lock = singleton_lock(str(path) + ".lock")
-        if lock is None:
+        while (lock := singleton_lock(str(path) + ".lock")) is None:
+            # Another copy of the app, or one still closing, owns this route.
             self.state = {"status": "already_owned", "production": True}
-            return
-        try:
-            self.store = Store(path, source_code=self.source_code)
-            if self.source_code == "financialcontent" and not self.store.inspect()["seed_reviewed"]:
-                self.state = {"status": "needs_control_import", "production": True}
+            if self.stop_event.wait(RESTART_SECONDS):
                 return
-            self.store.recover_owned_work()
-            asyncio.run(self._run())
-        except Exception as exc:
-            self.state = {"status": "failed", "error": type(exc).__name__, "production": True}
-            logger.exception("%s worker failed", self.source_code)
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    self.store = Store(path, source_code=self.source_code)
+                    self.store.recover_owned_work()
+                    asyncio.run(self._run())
+                except Exception as exc:
+                    # A database restart must not end discovery until the app is restarted.
+                    self.state = {"status": "failed", "error": type(exc).__name__, "production": True}
+                    logger.exception("%s worker failed; restarting in %ss", self.source_code, RESTART_SECONDS)
+                    self.stop_event.wait(RESTART_SECONDS)
         finally:
             lock.close()
 
@@ -229,7 +231,7 @@ class FinancialContentWorker:
                     if self.stop_event.is_set() or not self.session(datetime.now(timezone.utc))[0]:
                         break
                     interval = 30 if route == "financialcontent-bw-index" else 60
-                    await self.poll_listing(client, route, url, day, interval, context)
+                    await self.poll_listing(client, route, url, interval, context)
             status = (
                 "running"
                 if active and self.source_enabled
@@ -240,8 +242,6 @@ class FinancialContentWorker:
             controls = self.store.inspect()
             if controls["controls"].get("disabled"):
                 status = "access_refused"
-            elif any(route_row["request_pending"] for route_row in controls["routes"]):
-                status = "listing_needs_review"
             self.state = {
                 "status": status,
                 "production": True,
@@ -249,7 +249,6 @@ class FinancialContentWorker:
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "next_cutoff": cutoff.isoformat() if cutoff else None,
                 "queue": controls["counts"],
-                "catchup": controls["catchup"],
                 "listing_health": listing_health(
                     controls,
                     self.enabled_routes(now),
@@ -264,20 +263,18 @@ class FinancialContentWorker:
         client: httpx.AsyncClient,
         route: str,
         url: str,
-        day: str,
         interval: int,
         context: Any,
     ) -> None:
         assert self.store is not None
         now = time.time()
-        headers = self.store.begin_listing(route, now=now, day=day, interval=interval)
+        headers = self.store.begin_listing(route, now=now, interval=interval)
         if headers is None:
             return
         status: int | None = None
         metadata: dict[str, str] = {}
         items: list[dict[str, Any]] | None = None
         error: str | None = None
-        content = b""
         try:
             status, metadata, content = await fetch_listing(client, url, headers)
             if status == 200:
@@ -294,54 +291,17 @@ class FinancialContentWorker:
             route,
             status=status,
             now=received,
-            day=day,
             items=items,
             context=context,
             headers=metadata,
             retry_until=retry_until,
             error=error,
-            html=content.decode("utf-8", errors="replace") if content and route == "financialcontent-bw-index" else None,
         )
-        if route != "financialcontent-bw-index":
-            return
-        if not self.stop_event.is_set() and self.session(datetime.now(timezone.utc))[0]:
-            job = self.store.claim_catchup(received, time.time())
-            if job:
-                await self.poll_catchup(client, job)
-        else:
-            self.store.cancel_unstarted_catchup(received)
 
     def parse_index(self, content: bytes, route: str) -> list[dict]:
         if route == GNW_ROUTE:
             return financialcontent_gnw.parse_index(content)
         return parse_republisher_index(content, route, lambda value: value)
-
-    async def poll_catchup(self, client: httpx.AsyncClient, job: dict[str, Any]) -> None:
-        assert self.store is not None
-        status: int | None = None
-        metadata: dict[str, str] = {}
-        items: list[dict[str, Any]] | None = None
-        error: str | None = None
-        try:
-            status, metadata, content = await fetch_listing(client, job["url"], {}, catchup=True)
-            if status == 200:
-                items = parse_republisher_index(content, "financialcontent-bw-index", lambda value: value)
-        except Exception as exc:
-            error = type(exc).__name__
-        received = time.time()
-        retry_until = (
-            retry_deadline(metadata.get("retry-after"), datetime.fromtimestamp(received, timezone.utc)).timestamp()
-            if status == 429 or metadata.get("retry-after")
-            else 0.0
-        )
-        self.store.finish_catchup(
-            job,
-            now=received,
-            status=status,
-            items=items,
-            retry_until=retry_until,
-            error=error,
-        )
 
     async def _delivery_loop(self, client: httpx.AsyncClient) -> None:
         assert self.store is not None

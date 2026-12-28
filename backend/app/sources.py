@@ -247,8 +247,8 @@ def _fetch_source_page_html(
                                usable=html_text is not None)
         set_page_outcome(outcome)
     except Exception:
-        # The committed lease remains. Never retry an uncertain in-flight request.
-        set_page_outcome(PageOutcome("unknown_in_flight", attempted=True, status=status_code))
+        # The committed lease remains, so the page is not requested again until it expires.
+        set_page_outcome(PageOutcome("transient", attempted=True, status=status_code))
 
     # Include rejected/unmapped entries: article_latency alone cannot explain
     # network work that delays the next poll without creating an article.

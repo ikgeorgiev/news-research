@@ -39,7 +39,7 @@ def _aggregate(rows: list[dict[str, Any]], active: bool) -> str:
         return "starting"
     if statuses == {"backoff"}:
         return "backoff"
-    if statuses <= {"held", "host_held", "request_outcome_unknown"}:
+    if statuses <= {"held", "host_held"}:
         return "unavailable"
     return "degraded"
 
@@ -65,14 +65,11 @@ def listing_health(
         last_finished = evidence.get("finished_at") if evidence else None
         last_status = evidence.get("http_status") if evidence else None
         error = evidence.get("error_kind") if evidence else None
-        pending = bool(row.get("request_pending"))
         recent = last_finished if last_finished is not None else last_success
         if row.get("disabled"):
             status = "held"
         elif controls.get("disabled"):
             status = "host_held"
-        elif pending:
-            status = "request_outcome_unknown"
         elif not enabled or not active:
             status = "inactive"
         elif backoff > now:
@@ -95,7 +92,6 @@ def listing_health(
                 "status": status,
                 "hold_reason": row.get("disabled"),
                 "host_hold_reason": controls.get("disabled"),
-                "request_pending": pending,
                 "last_success_at_utc": utc(last_success),
                 "last_attempt": evidence,
                 "hold_response_recorded_at_utc": utc(hold_time),
@@ -108,7 +104,7 @@ def listing_health(
         "status": aggregate_status,
         "production_listing_status": aggregate_status,
         "attention_required": any(
-            row["status"] in {"held", "host_held", "request_outcome_unknown", "failed", "stale"}
+            row["status"] in {"held", "host_held", "failed", "stale"}
             for row in enabled_rows
         ),
         "checked_at_utc": utc(now),

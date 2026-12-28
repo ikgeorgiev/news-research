@@ -9,9 +9,8 @@ import sqlite3
 from typing import Any
 import uuid
 
-from app.financialcontent.catchup import published_next_page
 from app.financialcontent.health import diagnostic_error, diagnostic_headers
-from app.financialcontent.listings import GNW_ROUTE as FC_GNW_ROUTE
+from app.financialcontent.listings import GNW_ROUTE as FC_GNW_ROUTE, MAX_RELEASE_AGE
 from app.financialcontent.marketminute import GNW_ROUTE
 from app.financialcontent.selection import listing_candidate_reason
 
@@ -37,7 +36,6 @@ class Store:
                 CREATE TABLE IF NOT EXISTS fc_control(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS fc_route(
                     name TEXT PRIMARY KEY,
-                    day TEXT,
                     last_success REAL,
                     last_keys TEXT,
                     next_due REAL NOT NULL DEFAULT 0,
@@ -83,25 +81,6 @@ class Store:
                     archive_status TEXT
                 );
                 CREATE INDEX IF NOT EXISTS fc_candidate_due ON fc_candidate(status, due);
-                CREATE TABLE IF NOT EXISTS fc_review_body(
-                    url TEXT PRIMARY KEY,
-                    received REAL NOT NULL,
-                    html_sha256 TEXT NOT NULL,
-                    body_sha256 TEXT NOT NULL,
-                    html BLOB NOT NULL,
-                    review_json TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS fc_catchup(
-                    id TEXT PRIMARY KEY,
-                    day TEXT NOT NULL,
-                    url TEXT NOT NULL,
-                    front_received REAL NOT NULL,
-                    status TEXT NOT NULL,
-                    finished REAL,
-                    http_status INTEGER,
-                    error TEXT,
-                    items TEXT
-                );
                 """
             )
             old = db.execute("SELECT value FROM fc_meta WHERE key='schema'").fetchone()
@@ -158,89 +137,18 @@ class Store:
                     row[0]: row[1]
                     for row in db.execute("SELECT status, count(*) FROM fc_candidate GROUP BY status")
                 },
-                "catchup": {
-                    row[0]: row[1]
-                    for row in db.execute("SELECT status, count(*) FROM fc_catchup GROUP BY status")
-                },
-                "seed_reviewed": db.execute(
-                    "SELECT value FROM fc_meta WHERE key='seed_reviewed'"
-                ).fetchone()
-                is not None,
             }
-
-    def import_controls(
-        self,
-        *,
-        disabled: str | None = None,
-        backoff_until: float | None = None,
-        refused_urls: Iterable[str] = (),
-        blocked_routes: Iterable[str] = (),
-        historical_urls: Iterable[str] = (),
-        catchup_disabled: str | None = None,
-        evidence: str,
-    ) -> None:
-        """Explicit maintenance import; never clears newer controls or imports old work."""
-        if not evidence:
-            raise ValueError("Reviewed evidence is required")
-        refused_set, historical_set = set(refused_urls), set(historical_urls)
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if catchup_disabled:
-                db.execute(
-                    "INSERT OR IGNORE INTO fc_control VALUES('catchup_disabled', ?)",
-                    (str(catchup_disabled),),
-                )
-            if disabled:
-                db.execute(
-                    "INSERT OR IGNORE INTO fc_control VALUES('disabled', ?)",
-                    (str(disabled),),
-                )
-            if backoff_until:
-                existing = float(self._controls(db).get("backoff_until", 0))
-                db.execute(
-                    "INSERT INTO fc_control VALUES('backoff_until', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (str(max(existing, backoff_until)),),
-                )
-            for route in blocked_routes:
-                db.execute(
-                    "INSERT OR IGNORE INTO fc_route(name, disabled) VALUES(?, ?)",
-                    (route, "prior_refusal"),
-                )
-                db.execute(
-                    "UPDATE fc_route SET disabled=COALESCE(disabled, 'prior_refusal') WHERE name=?",
-                    (route,),
-                )
-            for url in refused_set | historical_set:
-                state = "prior_refusal" if url in refused_set else "prior_history"
-                db.execute(
-                    "INSERT OR IGNORE INTO fc_candidate "
-                    "(url, title, route, observed, status, due, error) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                    (url, "", "imported-evidence", 0, state, 0, evidence),
-                )
-            db.execute(
-                "INSERT INTO fc_meta VALUES('seed_reviewed', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (evidence,),
-            )
 
     def recover_owned_work(self) -> None:
         """Call only while holding the application singleton lock."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            # Reading a page twice is harmless, so an interrupted request is simply repeated.
             db.execute(
-                "UPDATE fc_candidate "
-                "SET status='held_inflight', lease=NULL, error='Process ended with an unknown body request' "
-                "WHERE status='working' AND request_pending=1"
+                "UPDATE fc_candidate SET status=CASE WHEN entry IS NULL THEN 'pending' ELSE 'ready' END, "
+                "lease=NULL, request_pending=0 WHERE status IN ('working', 'held_inflight')"
             )
-            db.execute(
-                "UPDATE fc_candidate "
-                "SET status=CASE WHEN entry IS NULL THEN 'pending' ELSE 'ready' END, lease=NULL "
-                "WHERE status='working' AND request_pending=0"
-            )
-            # A reservation belongs to the caller that read the front page.
-            # Only 'fetching' can represent a request with an unknown outcome.
-            db.execute("UPDATE fc_catchup SET status='cancelled' WHERE status='reserved'")
+            db.execute("UPDATE fc_route SET request_pending=0 WHERE request_pending=1")
             # Keep seen keys and original observations, but obtain a fresh full
             # response before using a route's absence bound after any restart.
             db.execute("UPDATE fc_route SET last_success=NULL WHERE last_success IS NOT NULL")
@@ -250,22 +158,19 @@ class Store:
         route: str,
         *,
         now: float,
-        day: str,
         interval: float,
     ) -> dict[str, str] | None:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            if self.source_code == "financialcontent" and not db.execute("SELECT 1 FROM fc_meta WHERE key='seed_reviewed'").fetchone():
-                return None
             if self._gate(db, now):
                 return None
             db.execute("INSERT OR IGNORE INTO fc_route(name) VALUES(?)", (route,))
             row = db.execute("SELECT * FROM fc_route WHERE name=?", (route,)).fetchone()
             if row["disabled"] or row["request_pending"] or row["next_due"] > now:
                 return None
-            # A fresh daily baseline requires a full response, not a 304.
+            # The first poll after a start needs a full response, not a 304.
             headers: dict[str, str] = {}
-            if row["day"] == day and row["last_success"] is not None:
+            if row["last_success"] is not None:
                 if row["etag"]:
                     headers["If-None-Match"] = row["etag"]
                 if row["modified"]:
@@ -289,13 +194,11 @@ class Store:
         *,
         status: int | None,
         now: float,
-        day: str,
         items: list[dict[str, Any]] | None = None,
         context: Any = None,
         headers: Mapping[str, Any] | None = None,
         retry_until: float = 0,
         error: str | None = None,
-        html: str | None = None,
     ) -> int:
         response_headers = headers or {}
         with self.connect() as db:
@@ -331,7 +234,7 @@ class Store:
                     (max(now + (60 * 2 ** (not_found - 1) if retry_404 else 60), retry_until), route),
                 )
                 return 0
-            baseline = row["last_keys"] is None or (self.source_code == "financialcontent" and row["day"] != day)
+            baseline = row["last_keys"] is None
             previous = set(json.loads(row["last_keys"] or "[]"))
             last_absent = (
                 row["last_success"]
@@ -356,14 +259,13 @@ class Store:
                     db.execute("INSERT INTO fc_gnw_observation VALUES(?, ?)",
                                (item["url"], last_absent if item["url"] not in previous else None))
                 reason = listing_candidate_reason(item, context)
-                if (self.source_code == "marketminute" or route == FC_GNW_ROUTE) and not reason:
+                if not reason:
                     continue
-                state = "pending" if reason else "review"
                 # Exact publication time is unavailable until the body is validated.
                 inserted = db.execute(
                     "INSERT OR IGNORE INTO fc_candidate "
                     "(url, title, route, observed, last_absent, reason, status, due) "
-                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                    "VALUES(?, ?, ?, ?, ?, ?, 'pending', ?)",
                     (
                         item["url"],
                         item["title"],
@@ -371,15 +273,13 @@ class Store:
                         now,
                         last_absent if item["url"] not in previous else None,
                         reason,
-                        state,
                         now,
                     ),
                 )
                 added += inserted.rowcount
             db.execute(
-                "UPDATE fc_route SET day=?, last_success=?, last_keys=?, etag=?, modified=? WHERE name=?",
+                "UPDATE fc_route SET last_success=?, last_keys=?, etag=?, modified=? WHERE name=?",
                 (
-                    day,
                     now,
                     json.dumps([item["url"] for item in items]),
                     response_headers.get("etag"),
@@ -387,118 +287,7 @@ class Store:
                     route,
                 ),
             )
-            if route == "financialcontent-bw-index" and not baseline and html:
-                next_url = published_next_page(previous, [item["url"] for item in items], html)
-                controls = self._controls(db)
-                unknown = (
-                    db.execute("SELECT 1 FROM fc_route WHERE request_pending=1 LIMIT 1").fetchone()
-                    or db.execute("SELECT 1 FROM fc_candidate WHERE request_pending=1 LIMIT 1").fetchone()
-                    or db.execute(
-                        "SELECT 1 FROM fc_catchup WHERE status IN ('reserved', 'fetching') LIMIT 1"
-                    ).fetchone()
-                )
-                if (
-                    next_url
-                    and not unknown
-                    and not self._gate(db, now)
-                    and not controls.get("catchup_disabled")
-                    and float(controls.get("catchup_next", 0)) <= now
-                ):
-                    db.execute(
-                        "INSERT INTO fc_catchup(id, day, url, front_received, status) VALUES(?, ?, ?, ?, ?)",
-                        (uuid.uuid4().hex, day, next_url, now, "reserved"),
-                    )
-                    db.execute(
-                        "INSERT INTO fc_control VALUES('catchup_next', ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                        (str(now + 60),),
-                    )
             return added
-
-    def claim_catchup(self, front_received: float, now: float) -> dict[str, Any] | None:
-        """Only the caller that just committed this front response may fetch its page."""
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
-                "SELECT * FROM fc_catchup WHERE front_received=? AND status='reserved'",
-                (front_received,),
-            ).fetchone()
-            if row is None:
-                return None
-            unknown = (
-                db.execute("SELECT 1 FROM fc_route WHERE request_pending=1 LIMIT 1").fetchone()
-                or db.execute("SELECT 1 FROM fc_candidate WHERE request_pending=1 LIMIT 1").fetchone()
-            )
-            if self._gate(db, now) or unknown or now - front_received > 30:
-                db.execute("UPDATE fc_catchup SET status='blocked' WHERE id=?", (row["id"],))
-                return None
-            db.execute("UPDATE fc_catchup SET status='fetching' WHERE id=?", (row["id"],))
-            return dict(row)
-
-    def cancel_unstarted_catchup(self, front_received: float) -> None:
-        with self.connect() as db:
-            db.execute(
-                "UPDATE fc_catchup SET status='cutoff' WHERE front_received=? AND status='reserved'",
-                (front_received,),
-            )
-
-    def finish_catchup(
-        self,
-        job: Mapping[str, Any],
-        *,
-        now: float,
-        status: int | None,
-        items: list[dict[str, Any]] | None = None,
-        retry_until: float = 0,
-        error: str | None = None,
-    ) -> bool:
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
-                "SELECT * FROM fc_catchup WHERE id=? AND status='fetching'",
-                (job["id"],),
-            ).fetchone()
-            if row is None:
-                return False
-            self._record_response(db, status, now, retry_until)
-            if status in _TERMINAL_HTTP_STATUSES:
-                db.execute(
-                    "INSERT OR IGNORE INTO fc_control VALUES('catchup_disabled', ?)",
-                    (str(status),),
-                )
-            for item in items or []:
-                # Unknown page-two history is retained for review, never fetched or delivered.
-                if db.execute("SELECT 1 FROM fc_seen WHERE url=? LIMIT 1", (item["url"],)).fetchone():
-                    continue
-                db.execute(
-                    "INSERT OR IGNORE INTO fc_seen VALUES(?, ?, ?, ?, ?)",
-                    ("financialcontent-bw-index:page2", item["url"], item["title"], now, 0),
-                )
-                db.execute(
-                    "INSERT OR IGNORE INTO fc_candidate "
-                    "(url, title, route, observed, reason, status, due) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        item["url"],
-                        item["title"],
-                        "financialcontent-bw-index:page2",
-                        now,
-                        "unknown_history",
-                        "review_history",
-                        now,
-                    ),
-                )
-            db.execute(
-                "UPDATE fc_catchup SET status=?, finished=?, http_status=?, error=?, items=? WHERE id=?",
-                (
-                    "done" if status == 200 and not error else "failed",
-                    now,
-                    status,
-                    error,
-                    json.dumps(items or []),
-                    job["id"],
-                ),
-            )
-            return True
 
     @staticmethod
     def _record_response(
@@ -542,7 +331,7 @@ class Store:
             ).fetchone()
             if row is None:
                 return None
-            if row["entry"] is None and now - row["observed"] > 900:
+            if row["entry"] is None and now - row["observed"] > MAX_RELEASE_AGE:
                 db.execute("UPDATE fc_candidate SET status='held_age' WHERE url=?", (row["url"],))
                 return None
             token = uuid.uuid4().hex

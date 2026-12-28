@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.models import SourcePageControl, RawFeedItem
 from app import sources, page_access, article_ingest
-from app.enrichment_retry import pending_retry, retry_is_due, due_enrichment_entries
+from app.enrichment_retry import due_enrichment_entries
 from app.page_access import PageAccessStore, PageOutcome, Permit, control_keys
 from tests.helpers import seed_source, seed_ticker, call_ingest
 
@@ -150,23 +150,14 @@ def test_invalid_retry_after_still_backs_off(pg, value):
     assert store.finish(permit, status=429, retry_after=value, now=NOW).retry_at == NOW + timedelta(seconds=60)
 
 
-def test_crashed_inflight_request_is_held_for_review_after_restart(pg):
+def test_request_interrupted_by_a_crash_is_repeated_once_its_lease_expires(pg):
     store, factory, _ = pg
-    store.claim(URL, CFG, NOW, 4)
-    outcome = PageAccessStore(factory).claim(URL, CFG, NOW + timedelta(minutes=10), 4)
-    assert outcome.kind == "unknown_in_flight"
-    retry = pending_retry(
-        {"attempts": 8, "queued_at": "original", "next_retry_at": "original-due"},
-        attempted=False,
-        now=NOW,
-        outcome=outcome,
-    )
-    assert (
-        retry["attempts"] == 8
-        and retry["queued_at"] == "original"
-        and retry["previous_next_retry_at"] == "original-due"
-    )
-    assert not retry_is_due(retry, NOW + timedelta(days=10))
+    interrupted = store.claim(URL, CFG, NOW, 4)
+    restarted = PageAccessStore(factory)
+    assert restarted.claim(URL, CFG, NOW + timedelta(seconds=30), 4).kind == "in_flight"
+    assert isinstance(restarted.claim(URL, CFG, NOW + timedelta(minutes=10), 4), Permit)
+    late = store.finish(interrupted, status=200, usable=True, now=NOW + timedelta(minutes=10))
+    assert late.kind == "transient" and late.attempted
 
 
 def test_unconfigured_store_fails_closed(pg, transport):
