@@ -2,7 +2,7 @@ import { MouseEvent } from "react"
 
 import { NewsItem } from "@/lib/types"
 
-import { articleLink } from "@/lib/article-link"
+import { readerLinks } from "@/lib/article-link"
 
 const PREVIEW_LENGTH = 600
 
@@ -21,15 +21,16 @@ export function ArticleSummary({ item, openArticle, openReader }: ArticleSummary
   const preview = shortened
     ? `${prefix.slice(0, boundary > 0 ? boundary : PREVIEW_LENGTH).trimEnd()}…`
     : text
-  const link = articleLink(item)
+  const links = readerLinks(item)
 
   return (
     <div className="article-summary">
       {preview && <div className="summary-text">{preview}</div>}
       <button className="summary-read-more reader-open"
         onClick={() => openReader(item)}>Read in app</button>
-      {link && (
+      {links.map(link => (
         <a
+          key={link.url}
           className="summary-read-more"
           href={link.url}
           target="_blank"
@@ -39,7 +40,7 @@ export function ArticleSummary({ item, openArticle, openReader }: ArticleSummary
         >
           Open {link.publisher} <span aria-hidden="true">↗</span>
         </a>
-      )}
+      ))}
     </div>
   )
 }

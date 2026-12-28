@@ -7,7 +7,7 @@ import { NewsItem, NewsSort } from "@/lib/types"
 import { CheckIcon } from "./page-icons"
 import { ArticleSummary } from "./article-summary"
 import { ArticleReader } from "./article-reader"
-import { articleLink } from "@/lib/article-link"
+import { articleLink, excerptOnly } from "@/lib/article-link"
 import { formatDetailedDate } from "./page-helpers"
 
 type NewsFeedSectionProps = {
@@ -71,7 +71,7 @@ export function NewsFeedSection({
       {items.map((item) => {
         const isRead = readKeys.has(item.read_key)
         const isExpanded = viewMode === "full" || expandedIds.has(item.id)
-        const excerpt = item.reader_status === "held" && !!item.summary
+        const excerpt = excerptOnly(item) && !!item.summary
         const link = articleLink(item)
         const safeItemUrl = link?.url
         const category = item.provider === "GlobeNewswire"
@@ -121,7 +121,7 @@ export function NewsFeedSection({
 
               <div className="actions">
                 <button className="feed-reader-button"
-                  title={excerpt ? "Full article check on hold. Read the saved excerpt." : "Read in app"}
+                  title={excerpt ? "Read the saved excerpt and see available sources." : "Read in app"}
                   aria-label={`${excerpt ? "Read excerpt" : "Read in app"}: ${item.title}`} onClick={event => {
                   event.stopPropagation()
                   openReader(item)

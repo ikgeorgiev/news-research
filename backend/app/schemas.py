@@ -9,6 +9,12 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, field_validator
 
 
+class ReleaseLinks(BaseModel):
+    original_url: str
+    alternate_url: str
+    alternate_name: str
+
+
 class NewsItem(BaseModel):
     id: int
     read_key: str
@@ -17,7 +23,8 @@ class NewsItem(BaseModel):
     source: str
     provider: str
     summary: str | None
-    reader_status: Literal["archived", "held"] | None = None
+    reader_status: Literal["archived", "held", "expired"] | None = None
+    release_links: ReleaseLinks | None = None
     published_at: datetime
     first_seen_at: datetime
     alert_sent_at: datetime | None
@@ -59,8 +66,12 @@ class PageCoverage(BaseModel):
     source: str
     held: int = 0
     archived: int = 0
+    linked: int = 0
     forbidden: int = 0
     redirected: int = 0
+    expired: int = 0
+    expired_archived: int = 0
+    expired_linked: int = 0
 
 
 class SourceStatusResponse(BaseModel):

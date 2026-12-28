@@ -42,6 +42,23 @@ it("distinguishes held pages from a live source outage and restores focus", asyn
   expect(screen.queryByRole("dialog")).toBeNull()
 })
 
+it("reports link-only releases separately from local archives and expired checks", async () => {
+  fetchStatus.mockResolvedValue({
+    ...status,
+    coverage: [{ ...status.coverage[0], linked: 76, expired: 24, expired_archived: 9, expired_linked: 15 }],
+  })
+  render(<SourceMonitor />)
+  await advance(0)
+  fireEvent.click(screen.getByRole("button", { name: /Sources 84 held/ }))
+  const panel = screen.getByRole("dialog")
+  expect(panel).toHaveTextContent("76 with another source")
+  expect(panel).toHaveTextContent("24 expired")
+  expect(panel).toHaveTextContent("9 archived")
+  expect(panel).toHaveTextContent("15 with another source")
+  expect(panel).not.toHaveTextContent("without archived text")
+  expect(screen.queryByRole("status")).toBeNull()
+})
+
 it("keeps problems through a failed check and clears them on recovery", async () => {
   fetchStatus.mockResolvedValueOnce(status).mockResolvedValueOnce({ ...status, problems: [wire] })
     .mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(status)

@@ -24,6 +24,7 @@ from app.deps import require_admin_api_key
 from app.models import Article, ArticleBody, ArticleEnrichment, ArticleTicker, Ticker
 from app.query_utils import iter_chunks, prefix_literal_pattern
 from app.reader_archive import ReaderArchiveInvalidError, load_reader_archive
+from app.reader_links import release_links
 from app.schemas import (
     MarkAlertsSentRequest,
     MarkAlertsSentResponse,
@@ -153,7 +154,7 @@ def _build_news_page_subquery(
     return query.subquery("news_page")
 
 
-def _serialize_news_item(row: object) -> NewsItem:
+def _serialize_news_item(row: object, links=None) -> NewsItem:
     return NewsItem(
         id=row.id,
         read_key=row.read_key,
@@ -163,6 +164,7 @@ def _serialize_news_item(row: object) -> NewsItem:
         provider=row.provider,
         summary=clean_summary_text(row.summary),
         reader_status=row.reader_status,
+        release_links=links,
         published_at=_published_at_for_response(row),
         first_seen_at=_first_seen_at_for_response(row),
         alert_sent_at=to_utc(row.alert_sent_at) if row.alert_sent_at is not None else None,
@@ -227,7 +229,7 @@ def _build_enriched_news_select(db: Session, news_page):
             ticker_agg.c.tickers.label("tickers"),
             case(
                 (ArticleBody.article_id.is_not(None), "archived"),
-                (ArticleEnrichment.status == "held", "held"),
+                (ArticleEnrichment.status.in_(("held", "expired")), ArticleEnrichment.status),
             ).label("reader_status"),
         )
         .select_from(news_page.outerjoin(ticker_agg, ticker_agg.c.article_id == news_page.c.id))
@@ -380,7 +382,8 @@ def list_news(
     has_more = len(rows) > limit
     rows = rows[:limit]
 
-    items = [_serialize_news_item(row) for row in rows]
+    links = release_links(db, (row.id for row in rows if row.reader_status in ("held", "expired")))
+    items = [_serialize_news_item(row, links.get(row.id)) for row in rows]
 
     next_cursor = None
     if has_more and rows:
@@ -411,7 +414,8 @@ def get_news_item(article_id: int, db: Session = Depends(get_db)):
     row = db.execute(_build_enriched_news_select(db, news_page)).first()
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
-    return _serialize_news_item(row)
+    links = release_links(db, [row.id]) if row.reader_status in ("held", "expired") else {}
+    return _serialize_news_item(row, links.get(row.id))
 
 
 @news_router.get("/news/{article_id}/body")

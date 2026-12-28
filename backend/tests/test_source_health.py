@@ -208,6 +208,7 @@ def test_held_checks_are_separate_from_poll_failures_and_count_archives(config, 
     db.commit()
     assert page_coverage(db)[0].model_dump() == {
         "source": "Business Wire", "held": 3, "archived": 1, "forbidden": 1, "redirected": 1,
+        "linked": 0, "expired": 0, "expired_archived": 0, "expired_linked": 0,
     }
     news = list_news(db=db, include_unmapped=True)
     assert [row.reader_status for row in news.items] == ["held", "archived", "held"]

@@ -13,6 +13,7 @@ from app.config import Settings
 from app.models import ArticleBody, ArticleEnrichment, FeedPollState, Source, SourcePageControl
 from app.page_access import control_keys
 from app.query_utils import iter_chunks
+from app.reader_links import release_links
 from app.schemas import PageCoverage, SourceActivity
 from app.sources import PAGE_FETCH_CONFIGS, build_source_feeds
 from app.utils import to_utc
@@ -90,16 +91,24 @@ def source_activity(scheduler, listings) -> list[SourceActivity]:
 
 
 def page_coverage(db: Session) -> list[PageCoverage]:
-    """Show held article checks separately from current feed health."""
+    """Keep publisher holds and expired attempts separate from feed outages."""
     coverage: dict[str, PageCoverage] = {}
     pages = {}
-    for source, code, url, archived in db.execute(
-        select(Source.name, Source.code, ArticleEnrichment.page_url, ArticleBody.article_id)
+    unarchived = {}
+    for source, code, url, aid, state, archived in db.execute(
+        select(Source.name, Source.code, ArticleEnrichment.page_url, ArticleEnrichment.article_id,
+               ArticleEnrichment.status, ArticleBody.article_id)
         .join_from(ArticleEnrichment, Source, Source.id == ArticleEnrichment.source_id)
         .outerjoin(ArticleBody, ArticleBody.article_id == ArticleEnrichment.article_id)
-        .where(ArticleEnrichment.status == "held")
+        .where(ArticleEnrichment.status.in_(("held", "expired")))
     ):
         stats = coverage.setdefault(source, PageCoverage(source=source))
+        if archived is None:
+            unarchived[aid] = stats, state
+        if state == "expired":
+            stats.expired += 1
+            stats.expired_archived += int(archived is not None)
+            continue
         stats.held += 1
         stats.archived += int(archived is not None)
         if config := PAGE_FETCH_CONFIGS.get(code):
@@ -108,6 +117,12 @@ def page_coverage(db: Session) -> list[PageCoverage]:
             except ValueError:
                 continue
             pages.setdefault(page, []).append(stats)
+    for aid in release_links(db, unarchived):
+        stats, state = unarchived[aid]
+        if state == "expired":
+            stats.expired_linked += 1
+        else:
+            stats.linked += 1
     for keys in iter_chunks(pages):
         for key, status in db.execute(select(SourcePageControl.key, SourcePageControl.refusal_status)
                                       .where(SourcePageControl.key.in_(keys))):

@@ -24,7 +24,9 @@ Local-first news and press-release aggregation platform for closed-end funds (CE
 
 **Latest published** uses the publisher's date. Choose **Recently received** to see late arrivals near the top. A story received at least a day after publication shows both dates. Expand any row to see both timestamps.
 
-Open **Sources** to check current polling and historical article coverage separately. A held check means a headline was saved but the publisher page request stopped. **Excerpt** opens the saved summary. An independently verified copy can still supply an archived article.
+Open **Sources** to check live polling and historical article coverage. A **held** check stopped after a publisher response. An **expired** check ran out of time or attempts. The headlines are still saved. The panel counts local archives separately from links to other sources.
+
+Choose **Excerpt** to read the saved summary. When another source is available, both the expanded row and the reader show a link to it alongside the original release. External links open in a new tab and need an internet connection.
 
 Existing installations should run `python migrate.py` from `backend/` before starting the new backend. The development launcher already does this. Migration `20261228_0010` adds per-browser push receipts. The first dispatch imports previous alert positions without replaying the historical feed. See [delivery details and limitations](docs/architecture.md#real-time-delivery--push-notifications).
 
