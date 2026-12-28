@@ -9,15 +9,15 @@ from app.source_scheduler import SourceCoordinator, EMPTY_SYNC
 from app.scheduler import IngestionScheduler
 
 
-def settings(**changes):
+def settings(*, parallel_yahoo=False):
     return SimpleNamespace(
         ingestion_max_workers=2,
         ingest_cooldown_seconds=0.08,
         source_plan_refresh_seconds=30,
         ingestion_maintenance_seconds=60,
         ingestion_advisory_lock_key=123,
+        ingestion_parallel_yahoo=parallel_yahoo,
         scheduler_enabled=True,
-        **changes,
     )
 
 
@@ -38,7 +38,7 @@ def test_parallel_yahoo_is_preserved_inside_the_shared_worker_budget():
     stop = threading.Event()
     release = threading.Event()
     both = threading.Event()
-    coordinator = SourceCoordinator(settings(ingestion_parallel_yahoo=True), None, stop)
+    coordinator = SourceCoordinator(settings(parallel_yahoo=True), None, stop)
     coordinator._plan = lambda: {"source_feeds": [yahoo], "ticker_sync": dict(EMPTY_SYNC)}
     coordinator._maintenance = lambda _: None
     started = []
@@ -106,7 +106,7 @@ def test_slow_source_does_not_block_healthy_repoll_or_overlap_itself():
 def test_due_yahoo_chunk_gets_a_turn_when_another_source_is_always_ready():
     from app.sources import FeedDef, SourceFeed
 
-    config = settings(ingestion_parallel_yahoo=True)
+    config = settings(parallel_yahoo=True)
     config.ingestion_max_workers = 1
     config.ingest_cooldown_seconds = 0
     feed = FeedDef("https://example.invalid/feed")
@@ -234,7 +234,7 @@ def test_shutdown_retains_live_thread_to_prevent_second_owner():
 
 
 def test_source_poll_honors_cancellation_before_next_feed(db_session, monkeypatch):
-    from app.ingestion import _run_feed_ingestion
+    from app.ingestion import run_feed_ingestion
     from app.config import Settings
     from app.sources import SourceFeed, FeedDef, seed_sources
 
@@ -261,5 +261,5 @@ def test_source_poll_honors_cancellation_before_next_feed(db_session, monkeypatc
             )
         ),
     )
-    _run_feed_ingestion(db_session, Settings(_env_file=None), source_feeds=[source], should_stop=lambda: bool(calls))
+    run_feed_ingestion(db_session, Settings(_env_file=None), source_feeds=[source], should_stop=lambda: bool(calls))
     assert calls == ["https://example.invalid/a"]

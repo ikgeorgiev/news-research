@@ -106,7 +106,7 @@ def test_financialcontent_requires_scoped_wire_title_and_timestamp(worker):
         fc_listing([fc_card(relative), fc_card(FC_URL + "-wrong").replace(fc.LISTING, "/other")]).encode()
     )
     assert links == [dict(item, quote_symbols=["BGX"])]
-    assert GNW_ROUTE not in FinancialContentWorker(SimpleNamespace(), worker.factory).enabled_routes()
+    assert GNW_ROUTE not in FinancialContentWorker(SimpleNamespace(source_enable_financialcontent_gnw=False), worker.factory).enabled_routes()
     markup = fc_article()
     for changed in (
         markup.replace(fc.LISTING.encode(), b"https://example.org/news/provider/gnwcq"),
@@ -196,7 +196,6 @@ def test_listing_baseline_waits_for_wire_without_refetching_or_duplicate_alerts(
     if provider == "FinancialContent":
         worker = FinancialContentWorker(SimpleNamespace(source_enable_financialcontent_gnw=True), worker.factory)
         worker.store = Store(tmp_path / "fc.sqlite")
-        worker.store.import_controls(evidence="empty isolated store")
         route, listing, mirror, page = GNW_ROUTE, fc.LISTING, FC_URL, fc_article()
         listings = iter(
             [
@@ -217,7 +216,7 @@ def test_listing_baseline_waits_for_wire_without_refetching_or_duplicate_alerts(
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
             for idx in range(2):
-                await worker.poll_listing(client, route, listing, DAY, 0, worker.selection_context())
+                await worker.poll_listing(client, route, listing, 0, worker.selection_context())
                 if idx == 0:
                     assert worker.store.claim_body(time.time()) is None
             i = worker.store.claim_body(time.time())

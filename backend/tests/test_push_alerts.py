@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.config import Settings
-from app.ingestion import _run_push_alerts, run_ingestion_cycle
+from app.ingestion import run_push_alerts
 from app.routes.push import (
     delete_push_subscription,
     get_push_vapid_key,
@@ -51,7 +51,6 @@ from app.schemas import (
     PushUpsertRequest,
     PushWatchlistScope,
 )
-from app.sources import FeedDef, SourceFeed
 from app.utils import sha256_str
 from tests.helpers import seed_article
 
@@ -907,73 +906,13 @@ def test_quiet_feed_retries_pending_push_work(monkeypatch):
     assert calls == [settings]
 
 
-def test_run_ingestion_cycle_continues_when_push_alerts_fail(db_session: Session, monkeypatch: pytest.MonkeyPatch):
-    db = db_session
-    settings_obj = SimpleNamespace(
-        tickers_csv_path="data/cef_tickers.csv",
-        source_enable_yahoo=False,
-        source_enable_prn=False,
-        source_enable_gn=False,
-        source_enable_bw=True,
-        yahoo_chunk_size=40,
-        request_timeout_seconds=5,
-        feed_fetch_max_attempts=1,
-        feed_fetch_backoff_seconds=0.0,
-        feed_fetch_backoff_jitter_seconds=0.0,
-        feed_failure_backoff_base_seconds=30.0,
-        feed_failure_backoff_max_seconds=600.0,
-        raw_feed_retention_days=30,
-        ingestion_run_detail_days=2,
-        raw_feed_prune_batch_size=5000,
-        raw_feed_prune_max_batches=1,
-        raw_feed_prune_interval_seconds=3600,
-        ingestion_stale_run_timeout_seconds=3600,
-        ingestion_max_workers=1,
-        ingestion_enable_conditional_get=False,
-    )
+def test_polling_continues_when_push_alerts_fail(db_session: Session, monkeypatch: pytest.MonkeyPatch):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("push failure")
 
-    def fake_build_source_feeds(_settings, _db):
-        return [
-            SourceFeed(
-                code="businesswire",
-                name="Business Wire",
-                base_url="https://feed.businesswire.com",
-                feeds=[FeedDef(url="https://example.com/bw/1", article_source_name="Business Wire")],
-            )
-        ]
-
-    def fake_load_tickers(_db: Session, _path: str):
-        return {"loaded": 0, "created": 0, "updated": 0, "unchanged": 0}
-
-    def fake_ingest_feed(*_args, **_kwargs):
-        return {
-            "source": "businesswire",
-            "feed_url": "https://example.com/bw/1",
-            "status": "success",
-            "items_seen": 1,
-            "items_inserted": 1,
-            "error": None,
-        }
-
-    monkeypatch.setattr("app.ingestion.build_source_feeds", fake_build_source_feeds)
-    monkeypatch.setattr("app.feed_runtime.load_tickers_from_csv", fake_load_tickers)
-    monkeypatch.setattr("app.ingestion.ingest_feed", fake_ingest_feed)
-    monkeypatch.setattr("app.ingestion._should_run_raw_feed_prune", lambda _interval: False)
-    monkeypatch.setattr(
-        "app.ingestion.check_and_send_alerts_locked",
-        lambda _db, _settings: (_ for _ in ()).throw(RuntimeError("push failure")),
-    )
-
-    result = run_ingestion_cycle(db, settings_obj)
-
-    assert result["total_items_inserted"] == 1
-    assert result["failed_feeds"] == 0
-    assert result["push_alerts"] == {
-        "scanned": 0,
-        "sent": 0,
-        "failed": 0,
-        "deactivated": 0,
-    }
+    monkeypatch.setattr("app.ingestion.check_and_send_alerts_locked", fail)
+    stats = run_push_alerts(db_session, Settings(_env_file=None), total_inserted=1, notify_failed=False)
+    assert stats == {"scanned": 0, "sent": 0, "failed": 0, "deactivated": 0}
 
 
 def test_check_and_send_alerts_locked_skips_when_lock_is_held(monkeypatch: pytest.MonkeyPatch):
@@ -1023,7 +962,7 @@ def test_run_push_alerts_skips_cycle_scan_when_dispatcher_is_active(monkeypatch:
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected cycle scan")),
     )
 
-    stats = _run_push_alerts(
+    stats = run_push_alerts(
         SimpleNamespace(),
         SimpleNamespace(),
         total_inserted=1,
@@ -1051,7 +990,7 @@ def test_run_push_alerts_preserves_cycle_scan_when_notify_failed(monkeypatch: py
         lambda *_args, **_kwargs: expected,
     )
 
-    stats = _run_push_alerts(
+    stats = run_push_alerts(
         SimpleNamespace(),
         SimpleNamespace(),
         total_inserted=1,

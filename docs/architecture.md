@@ -4,8 +4,8 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 
 ## Ingestion & Scheduling
 
-- **Independent source schedules (PostgreSQL):** By default (`INGESTION_INDEPENDENT_SOURCES=true`), `SourceCoordinator` holds the ingestion advisory lock for the coordinator lifetime and schedules each enabled wire source independently within `INGESTION_MAX_WORKERS`, preserving `INGEST_COOLDOWN_SECONDS` and per-feed/source controls. Feeds within a single wire source run serially. When `INGESTION_PARALLEL_YAHOO=true`, Yahoo chunks schedule independently within the same worker budget, with due wire jobs prioritized over queued Yahoo chunks.
-- **SQLite / batch mode:** Setting `INGESTION_INDEPENDENT_SOURCES=false` (or running against SQLite) uses serial batch cycles.
+- **Independent source schedules:** `SourceCoordinator` schedules each enabled wire source on its own within `INGESTION_MAX_WORKERS`, preserving `INGEST_COOLDOWN_SECONDS` and per-feed/source controls. Feeds within a single wire source run serially, and a feed that fails unexpectedly does not stop the feeds after it. When `INGESTION_PARALLEL_YAHOO=true`, Yahoo chunks schedule independently within the same worker budget, with due wire jobs prioritized over queued Yahoo chunks.
+- **One owner:** On PostgreSQL the coordinator holds an advisory lock for its lifetime, so a second copy of the app never polls the same feeds. SQLite has no such lock and polls one source at a time.
 - **Plan refresh & maintenance:** Source plans refresh every `SOURCE_PLAN_REFRESH_SECONDS` (default `30`). Maintenance tasks (post-ingestion remaps, stale revalidation, raw-feed pruning, and poll compaction) run on a single worker every `INGESTION_MAINTENANCE_SECONDS` (default `60`).
 - **HTTP transport & caching:** The backend uses a shared `httpx.Client` (HTTP/2 + connection pooling) with conditional GET (`ETag` / `Last-Modified`). HTTP cache validators advance only after response processing finishes so a mid-feed database failure retains earlier commits while allowing unprocessed entries to be retried.
 - **Unchanged items:** `app/settled_entries.py` remembers, in memory and per feed, the items each poll finished. Later polls skip an item while its feed text, the ticker registry, the feed policy and its attachment to an article stay the same. An item is checked again when any of those change, when its page retry is due, when another source publishes its exact URL, after one hour, and after a restart. Attached rows seen again in another feed refresh `fetched_at` at most once a day.
@@ -35,7 +35,7 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 ## Retention & Compaction
 
 - **Raw feed items:** Pruned in bounded batches (`RAW_FEED_RETENTION_DAYS`, `RAW_FEED_PRUNE_BATCH_SIZE`, `RAW_FEED_PRUNE_MAX_BATCHES`, `RAW_FEED_PRUNE_INTERVAL_SECONDS`).
-- **Routine poll compaction:** `INGESTION_RUN_DETAIL_DAYS` (default `2`) keeps individual `ingestion_runs` rows for today plus the preceding full UTC days, always retaining at least the 300 most recent runs. A poll skipped because its feed is waiting out a delay saves no row. Older routine zero-insert polls are rolled up into `ingestion_poll_daily` per UTC day and source (up to 5,000 rows per maintenance pass). Failures, diagnostic notes, runs with inserts, issuer baselines, and unfinished runs keep their full rows. Query historical totals via `GET /api/v1/admin/ingest/daily?days=30`.
+- **Poll history:** `ingestion_runs` keeps one row for each poll that inserted an article, failed, left a diagnostic note or recorded an issuer baseline. Polls that found nothing are counted in memory and added to `ingestion_poll_daily` per UTC day and source every `INGESTION_MAINTENANCE_SECONDS` (default `60`) and at shutdown, so a crash loses at most the last minute of counts. A poll skipped because its feed is waiting out a delay is not counted. Migration `20261228_0009` moved older routine rows into the daily counts. Query totals via `GET /api/v1/admin/ingest/daily?days=30`.
 
 ## Optional Discovery Workers
 
@@ -48,21 +48,10 @@ Run `python -m scripts.gnw_category_timing` from `backend` to compare the first 
 ### FinancialContent (`SOURCE_ENABLE_FINANCIALCONTENT`)
 
 - Opt-in production republisher worker (`backend/app/financialcontent/`) backed by `data/financialcontent.sqlite` (`FINANCIALCONTENT_STATE_PATH`) on weekdays from 10:00 to 02:00 Kyiv time (normally until 7 PM in New York).
-- Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines (a listing 404 is retried after 1, 2, 4 and 8 minutes and holds the route on the fifth in a row; this also applies to MarketMinute), validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `article_bodies`.
+- Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines (a listing 404 is retried after 1, 2, 4 and 8 minutes and holds the route on the fifth in a row), validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `article_bodies`.
 
-With `SOURCE_ENABLE_FINANCIALCONTENT_GNW=true`, the worker also polls FinancialContent’s public GlobeNewswire listing every 60 seconds during its weekday session. Each session starts with a baseline. New candidates require fund ticker evidence from the release and a confirmed GlobeNewswire original. The first provider to deliver a verified release keeps attribution in the feed. A FinancialContent discovery displays **FinancialContent · GlobeNewswire**, opens the original publisher link, and uses the existing alert settings.
-
-### Free Discovery (`SOURCE_ENABLE_FREE_DISCOVERY`)
-
-- Opt-in, review-only backup worker (`backend/app/free_news.py`) backed by `data/free-discovery.sqlite` (`FREE_DISCOVERY_STATE_PATH`). Candidates never create production articles or alerts.
-- Polls the Press Release Feed closed-end keyword query (rolling 3-day UTC window, max 100 items) and XAI distribution RSS during weekday 10:00–24:00 Kyiv hours, enforcing a 300s minimum per-host interval, advertised cache lifetimes, `Retry-After`, 15s/1 MiB bounds, and durable refusal holds.
-- Optional user-supplied GlobeNewswire Reader Account RSS feeds can be listed in a JSON file pointed to by `GNW_CUSTOM_FEEDS_PATH` (`{"version": 1, "feeds": [{"url": "...", "provenance": "user_supplied_reader_feed"}]}`).
-- Inspect saved candidates or validate a custom feeds config without network access:
-
-```powershell
-backend\.venv\Scripts\python.exe backend\scripts\free_discovery_report.py report --store data\free-discovery.sqlite --limit 100
-backend\.venv\Scripts\python.exe backend\scripts\free_discovery_report.py check-config path\to\feeds.json
-```
+With `SOURCE_ENABLE_FINANCIALCONTENT_GNW=true`, the worker also polls FinancialContent’s public GlobeNewswire listing every 60 seconds during its weekday session. The first listing ever read is a baseline. New candidates require fund ticker evidence from the release and a confirmed GlobeNewswire original. The first provider to deliver a verified release keeps attribution in the feed. A FinancialContent discovery displays **FinancialContent · GlobeNewswire**, opens the original publisher link, and uses the existing alert settings.
+- FinancialContent and MarketMinute share these rules. Only the first listing ever read is a baseline, so releases that appear while the app is closed are still checked when it opens, up to four days after publication. A request interrupted by a crash is repeated after the restart. If a worker fails, for example while PostgreSQL restarts, it starts again after 30 seconds.
 
 ### MarketMinute live feed
 

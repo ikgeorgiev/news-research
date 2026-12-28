@@ -92,7 +92,7 @@ def make_due(case):
 
 
 @pytest.mark.parametrize(
-    "kind,attempted,status", [("refused", True, 403), ("refused", True, 404), ("unknown_in_flight", False, None)]
+    "kind,attempted,status", [("refused", True, 403), ("refused", True, 404)]
 )
 def test_durable_page_hold_preserves_postcommit_job_without_expiring_or_notifying(
     case, monkeypatch, kind, attempted, status

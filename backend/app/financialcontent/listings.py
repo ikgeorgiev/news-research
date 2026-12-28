@@ -16,6 +16,8 @@ REPUBLISHER_ROUTES: dict[str, str] = {
     "financialcontent-franklin-index": BASE
     + "/news/publisher/franklin%20resources,%20inc.%20and%20legg%20mason%20closed%20end%20funds",
 }
+# A release can wait over a long weekend while the app is closed.
+MAX_RELEASE_AGE = 4 * 86_400
 
 
 class ListingParser(HTMLParser):

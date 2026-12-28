@@ -12,7 +12,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.article_enrichment import ArticleEnrichmentWorker
 from app.financialcontent.runtime import FinancialContentWorker, MarketMinuteWorker
-from app.free_news import FreeDiscoveryWorker
 from app.database import db_health_check, get_session_factory
 from app.ingestion import sync_runtime_state
 from app.monitoring import observe_http_request, render_metrics
@@ -22,6 +21,7 @@ from app.routes.admin import admin_router
 from app.routes.news import news_router
 from app.routes.push import push_router
 from app.routes.sse import sse_router
+from app.routes.status import status_router
 from app.scheduler import IngestionScheduler, get_scheduler, set_scheduler
 from app.sse import SSEBroadcaster, SSEConnectionLimiter
 from app.ticker_loader import load_tickers_from_csv
@@ -65,9 +65,6 @@ async def lifespan(app: FastAPI):
         with session_factory() as db:
             runtime_sync = sync_runtime_state(db, settings, ticker_loader=load_tickers_from_csv)
             logger.info("Ticker load stats: %s", runtime_sync["ticker_sync"])
-            stale_runs_fixed = runtime_sync["stale_runs_fixed"]
-            if stale_runs_fixed:
-                logger.warning("Marked %s stale ingestion runs as failed at startup", stale_runs_fixed)
 
         page_access_store = PageAccessStore.for_database(settings.database_url)
         cleanup.callback(page_access_store.close)
@@ -103,14 +100,10 @@ async def lifespan(app: FastAPI):
         marketminute_worker = MarketMinuteWorker(settings, session_factory)
         cleanup.callback(marketminute_worker.stop)
         marketminute_worker.start()
-        free_discovery = FreeDiscoveryWorker(settings)
-        cleanup.callback(free_discovery.stop)
-        free_discovery.start()
 
         for name, resource in (
             ("financialcontent_worker", financialcontent_worker),
             ("marketminute_worker", marketminute_worker),
-            ("free_discovery_worker", free_discovery),
             ("sse_broadcaster", broadcaster),
             ("sse_connection_limiter", SSEConnectionLimiter(settings.sse_max_connections_per_ip)),
             ("push_alert_dispatcher", push_dispatcher),
@@ -181,9 +174,6 @@ def health():
     scheduler = get_scheduler()
     if scheduler is not None:
         payload["ingestion"] = scheduler.snapshot()
-    discovery = getattr(app.state, "free_discovery_worker", None)
-    if discovery is not None:
-        payload["free_discovery"] = discovery.snapshot()
     return JSONResponse(
         content=payload,
         status_code=status.HTTP_200_OK if ok else status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -200,3 +190,4 @@ app.include_router(news_router, prefix=settings.api_prefix)
 app.include_router(admin_router, prefix=settings.api_prefix)
 app.include_router(push_router, prefix=settings.api_prefix)
 app.include_router(sse_router, prefix=settings.api_prefix)
+app.include_router(status_router, prefix=settings.api_prefix)

@@ -4,10 +4,12 @@ import { usePageController } from "./use-page-controller"
 import { NewsFeedSection } from "./news-feed-section"
 import { BellIcon } from "./page-icons"
 import { ResponsiveNavigation } from "./responsive-navigation"
+import { useSourceProblems } from "./use-source-problems"
 
 export default function Page() {
   const controller = usePageController()
   const { filters, newsFeed, preferences, push, sidebar, triggerRefresh } = controller
+  const sourceProblems = useSourceProblems()
 
   return (
     <div className="deck-root">
@@ -57,6 +59,11 @@ export default function Page() {
               {newsFeed.items.length !== newsFeed.totalCount ? ` • ${newsFeed.items.length} shown` : ""}
             </span>
             {newsFeed.error && <span className="status-error">Error: {newsFeed.error}</span>}
+            {sourceProblems.length > 0 && (
+              <span role="status" className="status-warning">
+                {sourceProblems.map(({ source, problem }) => `${source}: ${problem}`).join(" • ")}
+              </span>
+            )}
           </div>
 
           {preferences.mounted && (

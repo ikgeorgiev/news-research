@@ -16,7 +16,6 @@ from app.database import get_db
 from app.deps import require_admin_api_key
 from app.ingestion_history import MAX_RECENT_RUNS, daily_ingestion_activity
 from app.models import IngestionRun, Source
-from app.scheduler import get_scheduler
 from app.schemas import (
     DedupeResponse,
     IngestionDay,
@@ -25,7 +24,6 @@ from app.schemas import (
     PurgeFalsePositiveResponse,
     ReloadTickersResponse,
     RevalidationResponse,
-    RunIngestionResponse,
     SourceRemapResponse,
 )
 from app.sources import PAGE_FETCH_CONFIGS
@@ -53,24 +51,6 @@ def _source_remap_response_payload(result: dict[str, int | bool | str]) -> Sourc
         articles_with_hits=int(result["articles_with_hits"]),
         remapped_articles=int(result["remapped_articles"]),
         only_unmapped=bool(result["only_unmapped"]),
-    )
-
-
-@admin_router.post("/admin/ingest/run-once", response_model=RunIngestionResponse)
-def admin_run_ingestion():
-    scheduler = get_scheduler()
-    if scheduler is None:
-        raise HTTPException(status_code=503, detail="Ingestion scheduler is not available")
-
-    result = scheduler.run_once()
-    if result is None:
-        raise HTTPException(status_code=409, detail="Ingestion is already running")
-
-    return RunIngestionResponse(
-        total_feeds=int(result["total_feeds"]),
-        total_items_seen=int(result["total_items_seen"]),
-        total_items_inserted=int(result["total_items_inserted"]),
-        failed_feeds=int(result["failed_feeds"]),
     )
 
 
@@ -132,9 +112,7 @@ def admin_purge_false_positives(
         dry_run=dry_run,
         limit=limit,
         timeout_seconds=settings.request_timeout_seconds,
-        globenewswire_source_page_timeout_seconds=getattr(
-            settings, "globenewswire_source_page_timeout_seconds", None
-        ),
+        globenewswire_source_page_timeout_seconds=settings.globenewswire_source_page_timeout_seconds,
     )
     return PurgeFalsePositiveResponse(
         dry_run=dry_run,
@@ -155,9 +133,7 @@ def admin_revalidate_articles(
         db,
         limit=limit,
         timeout_seconds=settings.request_timeout_seconds,
-        globenewswire_source_page_timeout_seconds=getattr(
-            settings, "globenewswire_source_page_timeout_seconds", None
-        ),
+        globenewswire_source_page_timeout_seconds=settings.globenewswire_source_page_timeout_seconds,
     )
     return RevalidationResponse(
         scanned=int(result["scanned"]),
@@ -190,9 +166,7 @@ def admin_remap_source(
         source_code=source_code,
         limit=limit,
         only_unmapped=only_unmapped,
-        globenewswire_source_page_timeout_seconds=getattr(
-            settings, "globenewswire_source_page_timeout_seconds", None
-        ),
+        globenewswire_source_page_timeout_seconds=settings.globenewswire_source_page_timeout_seconds,
     )
     return _source_remap_response_payload(result)
 
@@ -215,9 +189,7 @@ def admin_reload_tickers(
 
     source_remap_payloads: list[SourceRemapResponse] = []
     if remap_unmapped:
-        gn_timeout = getattr(
-            settings, "globenewswire_source_page_timeout_seconds", None
-        )
+        gn_timeout = settings.globenewswire_source_page_timeout_seconds
         for code in sorted(PAGE_FETCH_CONFIGS.keys()):
             result = remap_source_articles(
                 db,

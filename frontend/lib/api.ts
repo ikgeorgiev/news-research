@@ -1,4 +1,4 @@
-import { NewsIdsResponse, NewsResponse, TickerResponse } from "./types"
+import { NewsIdsResponse, NewsResponse, SourceProblem, TickerResponse } from "./types"
 import { buildApiUrl } from "./api-base"
 
 export type NewsFilterParams = {
@@ -48,6 +48,14 @@ export async function fetchTickers(signal?: AbortSignal): Promise<TickerResponse
     throw new Error(`Ticker request failed: ${response.status}`)
   }
   return response.json()
+}
+
+export async function fetchSourceProblems(signal?: AbortSignal): Promise<SourceProblem[]> {
+  const response = await fetch(buildApiUrl("/api/v1/sources/status"), { signal, cache: "no-store" })
+  if (!response.ok) {
+    throw new Error(`Source status request failed: ${response.status}`)
+  }
+  return (await response.json()).problems
 }
 
 export async function fetchNews(params: NewsRequestParams): Promise<NewsResponse> {

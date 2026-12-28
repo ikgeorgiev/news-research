@@ -40,7 +40,7 @@ def pending_retry(
         result["page_outcome"] = outcome.kind
         if outcome.status is not None:
             result["last_http_status"] = outcome.status
-        if outcome.kind in {"refused", "unknown_in_flight"}:
+        if outcome.kind == "refused":
             result["control_state"] = "held"
             if (previous or {}).get("next_retry_at"):
                 result.setdefault("previous_next_retry_at", previous["next_retry_at"])

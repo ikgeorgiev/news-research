@@ -750,6 +750,10 @@ button:disabled {
   color: #f23645;
 }
 
+.status-warning {
+  color: #f5a623;
+}
+
 .ticker-error {
   color: #f23645;
   font-size: 0.75rem;

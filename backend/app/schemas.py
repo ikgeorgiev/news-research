@@ -43,6 +43,15 @@ class NewsIdsResponse(BaseModel):
     next_cursor: str | None = None
 
 
+class SourceProblem(BaseModel):
+    source: str
+    problem: str
+
+
+class SourceStatusResponse(BaseModel):
+    problems: list[SourceProblem]
+
+
 class MarkAlertsSentRequest(BaseModel):
     article_ids: list[int] = Field(default_factory=list)
 
@@ -89,13 +98,6 @@ class IngestionDay(BaseModel):
     items_inserted: int
     failed_runs: int
     backoff_skips: int
-
-
-class RunIngestionResponse(BaseModel):
-    total_feeds: int
-    total_items_seen: int
-    total_items_inserted: int
-    failed_feeds: int
 
 
 class SourceRemapResponse(BaseModel):

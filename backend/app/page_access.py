@@ -168,12 +168,10 @@ class PageAccessStore:
             return PageOutcome(
                 "refused", status=page.refusal_status, detail=page.reason
             )
-        if page and page.lease_token:
-            expiry = utc(page.lease_until)
-            return PageOutcome(
-                "in_flight" if expiry > now else "unknown_in_flight",
-                retry_at=expiry if expiry > now else None,
-            )
+        # An expired lease belongs to a request that never reported back, usually
+        # because the app closed. Reading the page again is harmless.
+        if page and page.lease_token and utc(page.lease_until) > now:
+            return PageOutcome("in_flight", retry_at=utc(page.lease_until))
         deadlines = [
             utc(row.next_allowed_at)
             for row in [host, page]
@@ -221,7 +219,7 @@ class PageAccessStore:
             page = rows[permit.page_key]
             if page.lease_token != permit.token:
                 return PageOutcome(
-                    "unknown_in_flight", attempted=True, detail="Lease identity changed"
+                    "transient", attempted=True, detail="Lease identity changed"
                 )
             page.lease_token = None
             page.lease_until = None

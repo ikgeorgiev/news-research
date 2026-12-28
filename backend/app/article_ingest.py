@@ -39,6 +39,7 @@ from app.feed_runtime import (
     _update_feed_http_cache,
 )
 from app.issuer_window import issuer_session
+from app.ingestion_history import is_routine_poll
 from app.models import Article, ArticleEnrichment, IngestionRun, Source
 from app.monitoring import observe_article_commit
 from app.page_access import get_page_outcome, reset_page_outcome, retry_deadline
@@ -580,16 +581,8 @@ def ingest_feed(
             "error": f"Feed is in backoff until {to_utc(backoff_until).isoformat()}",
         }
 
-    run = IngestionRun(
-        source_id=source.id,
-        feed_url=feed_url,
-        started_at=datetime.now(timezone.utc),
-        status="running",
-    )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-
+    source_id = source.id
+    started_at = datetime.now(timezone.utc)
     items_seen = 0
     committed_items_inserted = 0
     notify_failed = False
@@ -611,6 +604,8 @@ def ingest_feed(
             else timeout_seconds
         )
         trace_source_code = source.code
+        # Release the connection: a slow publisher must not hold a transaction open.
+        db.commit()
         fetch_started = time.perf_counter()
         if issuer_feed_start is not None:
             response = _fetch_issuer_feed(feed_url, feed_fetch_timeout, conditional_headers)
@@ -871,7 +866,7 @@ def ingest_feed(
     except Exception as exc:
         db.rollback()
         status = "failed"
-        error_text = str(exc)
+        error_text = str(exc) or type(exc).__name__  # Timeouts often carry no message.
         now_utc = datetime.now(timezone.utc)
         feed_state = _get_or_create_feed_poll_state(db, feed_url)
         server_hint_seconds = _extract_retry_after_seconds(exc)
@@ -893,11 +888,17 @@ def ingest_feed(
                     retry_deadline(server_hint_seconds or 0, now_utc),
                 )
 
-    run.status = status
-    run.items_seen = items_seen
-    run.items_inserted = committed_items_inserted
-    run.error_text = error_text
-    run.finished_at = datetime.now(timezone.utc)
+    if not is_routine_poll(status=status, items_inserted=committed_items_inserted, error=error_text):
+        db.add(IngestionRun(
+            source_id=source_id,
+            feed_url=feed_url,
+            started_at=started_at,
+            finished_at=datetime.now(timezone.utc),
+            status=status,
+            items_seen=items_seen,
+            items_inserted=committed_items_inserted,
+            error_text=error_text,
+        ))
     db.commit()
 
     return {

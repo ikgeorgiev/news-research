@@ -64,17 +64,17 @@ def test_listing_to_api_and_alert_uses_body_evidence_and_skips_baseline(worker, 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             context = worker.selection_context()
 
-            async def poll(day):
-                await worker.poll_listing(client, marketminute.ROUTE, marketminute.LISTING, day, 0, context)
+            async def poll():
+                await worker.poll_listing(client, marketminute.ROUTE, marketminute.LISTING, 0, context)
 
-            await poll("2026-12-11")
+            await poll()
             assert worker.store.claim_body(time.time()) is None
             worker.store.recover_owned_work()
-            await poll("2026-12-12")
+            await poll()
             item = worker.store.claim_body(time.time())
             assert item["reason"] == "linked_quote:BGX"
             await worker.process_body(client, item)
-            await poll("2026-12-12")
+            await poll()
             assert worker.store.claim_body(time.time()) is None
 
     asyncio.run(run())
