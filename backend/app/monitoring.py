@@ -65,6 +65,9 @@ INGESTION_SCHEDULER_STARTED_AT = Gauge(
 # Keep labels bounded; article URLs, IDs and arbitrary provider names belong in
 # the structured traces, never in Prometheus time-series labels.
 NEWS_SOURCES = ("businesswire", "prnewswire", "globenewswire", "yahoo", "other")
+SOURCE_POLL_UNHEALTHY = Gauge(
+    "source_poll_unhealthy", "At least one polling job is stalled or repeatedly failing", ["source"],
+)
 NEWS_DISCOVERY_KINDS = ("feed_response", "pending_enrichment")
 ARTICLE_STAGES = (
     "wait_before_processing", "processing", "page_lookup", "commit",
@@ -177,5 +180,8 @@ def set_push_active_subscriptions(value: int) -> None:
     PUSH_ACTIVE_SUBSCRIPTIONS.set(max(0.0, float(value)))
 
 
-def render_metrics() -> tuple[bytes, str]:
+def render_metrics(unhealthy: dict[str, str] | None = None) -> tuple[bytes, str]:
+    # Evaluate at scrape time. A blocked worker cannot update its own gauge.
+    for source in (*NEWS_SOURCES, "marketminute", "financialcontent"):
+        SOURCE_POLL_UNHEALTHY.labels(source=source).set(int(source in (unhealthy or {})))
     return generate_latest(), CONTENT_TYPE_LATEST

@@ -154,6 +154,13 @@ def test_existing_reader_cannot_be_overwritten_by_different_original_release(rea
         assert db.get(ArticleBody, 1634).body_json == before
 
 
+def test_unrelated_original_cannot_claim_a_matching_reader_key(reader_factory):
+    entry = parsed()
+    entry["_reader_document"]["original_url"] = entry["source"]["href"] = "https://www.businesswire.com/news/home/1/en"
+    with pytest.raises(ValueError, match="identity mismatch"):
+        write_reader_archive(reader_factory, 1, entry)
+
+
 def test_old_flattened_entries_are_not_reconstructed_or_replayed(reader_factory):
     entry = parsed()
     entry.pop("_reader_document")

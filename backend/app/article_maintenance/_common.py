@@ -7,7 +7,7 @@ from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Article, ArticleTicker, RawFeedItem, Source
+from app.models import Article, ArticleBody, ArticleEnrichment, ArticleTicker, PushReceipt, RawFeedItem, Source
 from app.release_matching import businesswire_original_url, release_identity
 from app.sources import (
     PAGE_FETCH_CONFIGS,
@@ -149,9 +149,10 @@ def _upsert_article_tickers(
     existing_rows: dict[int, ArticleTicker] | None = None,
     prune_missing: bool = False,
     force_update: bool = False,
-) -> None:
+) -> bool:
+    """Return whether the set of linked ticker IDs changed."""
     if not ticker_hits and not prune_missing:
-        return
+        return False
 
     if existing_rows is None:
         existing = {
@@ -163,6 +164,7 @@ def _upsert_article_tickers(
     else:
         existing = existing_rows
 
+    membership_changed = False
     resolved_ticker_ids: set[int] = set()
     for symbol, (match_type, confidence) in ticker_hits.items():
         ticker_id = symbol_to_id.get(symbol)
@@ -185,6 +187,7 @@ def _upsert_article_tickers(
                     db.flush()
                 row = candidate
                 existing[ticker_id] = row
+                membership_changed = True
             except IntegrityError:
                 row = db.scalar(
                     select(ArticleTicker).where(
@@ -211,6 +214,8 @@ def _upsert_article_tickers(
                 continue
             db.delete(row)
             existing.pop(ticker_id, None)
+            membership_changed = True
+    return membership_changed
 
 
 def _reextract_purge_article_tickers(
@@ -387,6 +392,10 @@ def _apply_revalidation(
             .values(article_id=None)
         ).rowcount
         db.execute(delete(ArticleTicker).where(ArticleTicker.article_id == article.id))
+        if db.get_bind().dialect.name == "sqlite":
+            # SQLite may have FK enforcement off and reuse a deleted integer ID.
+            for model in (PushReceipt, ArticleBody, ArticleEnrichment):
+                db.execute(delete(model).where(model.article_id == article.id))
         db.execute(delete(Article).where(Article.id == article.id))
     else:
         rfi_count = (

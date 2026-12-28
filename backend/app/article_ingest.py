@@ -303,7 +303,7 @@ def process_single_entry(
                 and (has_republisher_attribution(article.provider_name, article.canonical_url)
                      or db.get(ArticleEnrichment, article.id) is not None)
             )
-            upsert_article_tickers(
+            result.tickers_changed = upsert_article_tickers(
                 db,
                 article.id,
                 effective_ticker_hits,
@@ -803,17 +803,18 @@ def ingest_feed(
             if settled_entry is not None:
                 settled_entries[entry_fingerprint(prepared)] = settled_entry
             if entry_result.persisted_raw:
-                if entry_result.created_article:
-                    committed_items_inserted += 1
+                if entry_result.created_article or entry_result.tickers_changed:
                     notification_started = time.perf_counter()
                     notification_ok = True
                     try:
-                        notify_new_articles(db, 1)
+                        notify_new_articles(db, int(entry_result.created_article))
                     except Exception:
                         notification_ok = False
                         notify_failed = True
                         logger.warning("pg_notify for new articles failed", exc_info=True)
                     notification_finished = time.perf_counter()
+                if entry_result.created_article:
+                    committed_items_inserted += 1
                     _emit_article_commit_telemetry(
                         source_code=trace_source_code,
                         feed_url=feed_url,

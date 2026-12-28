@@ -10,10 +10,13 @@ from app.config import Settings
 from app.database import get_db
 from app.financialcontent.health import listing_health
 from app.financialcontent.store import Store
-from app.models import FeedPollState, Source
+from app.models import ArticleBody, ArticleEnrichment, FeedPollState, Source, SourcePageControl
+from app.page_access import control_keys
 from app.routes import status
-from app.source_health import feed_problems, listing_problem, source_problems
+from app.routes.news import list_news
+from app.source_health import feed_problems, listing_problem, page_coverage, polling_problems, source_activity, source_problems
 from app.sources import BUSINESSWIRE_FEEDS, PRNEWSWIRE_FEEDS, build_source_feeds, seed_sources
+from tests.helpers import seed_article
 
 NOW = datetime(2026, 12, 28, 14, tzinfo=timezone.utc)
 ROUTES = {"first": "https://example.invalid/1", "second": "https://example.invalid/2"}
@@ -118,9 +121,95 @@ def test_status_route(db_session, config, monkeypatch):
     monkeypatch.setattr(status, "get_scheduler", lambda: SimpleNamespace(snapshot=lambda: {"status": "running"}))
     # The route runs in a worker thread, which an in-memory SQLite session cannot join.
     monkeypatch.setattr("app.source_health.feed_problems", lambda *_: {})
+    monkeypatch.setattr(status, "page_coverage", lambda _: [])
     client = TestClient(app)
-    assert client.get("/sources/status").json() == {"problems": []}
+    assert client.get("/sources/status").json() == {"problems": [], "sources": [], "coverage": []}
     app.state.marketminute_worker = SimpleNamespace(snapshot=lambda: {"status": "failed"})
     assert client.get("/sources/status").json() == {
         "problems": [{"source": "MarketMinute", "problem": "stopped by an error, restarting"}],
+        "sources": [{"source": "MarketMinute", "status": "failed", "last_success_at": None}],
+        "coverage": [],
     }
+
+
+@pytest.mark.parametrize("state,field", [
+    ("polling", "started_at"), ("waiting", "finished_at"), ("queued", "queued_at"), ("error", "started_at"),
+])
+def test_stalled_job_is_not_hidden_by_healthy_workers(state, field, config, db_session):
+    now = datetime.now(timezone.utc)
+    row = {"source": "businesswire", "name": "Business Wire", "status": state,
+           field: (now - timedelta(minutes=10)).isoformat()}
+    snapshot = {"status": "running", "sources": {
+        "bw": row,
+        "prn": {"source": "prnewswire", "status": "waiting", "finished_at": now.isoformat()},
+    }}
+    assert set(source_problems(db_session, config, scheduler=snapshot, listings={})) == {"Business Wire"}
+    row[field] = now.isoformat()
+    assert polling_problems(snapshot, now) == {}
+    row.update(status="inactive", consecutive_failures=12)
+    assert polling_problems(snapshot, now) == {}
+
+
+def test_monitoring_respects_cooldown_and_flags_partial_yahoo_failures():
+    old = (NOW - timedelta(seconds=310)).isoformat()
+    good = {"source": "yahoo", "name": "Yahoo Finance", "status": "waiting", "finished_at": old, "last_success_at": old}
+    bad = {**good, "consecutive_failures": 3}
+    scheduler = {"status": "running", "cooldown_seconds": 60, "sources": {"a": good, "b": bad}}
+    assert polling_problems(scheduler, NOW) == {"yahoo": "polls repeatedly failing"}
+    assert len(source_activity(scheduler, {})) == 1
+    bad["consecutive_failures"] = 0
+    assert polling_problems(scheduler, NOW) == {}
+    assert listing_problem({"status": "running", "updated_at": old}, NOW) is not None
+    assert listing_problem({"status": "outside_hours", "updated_at": old}, NOW) is None
+
+
+def test_metrics_age_frozen_workers_at_scrape_time_and_clear_on_recovery(monkeypatch):
+    from app import main
+
+    old = (datetime.now(timezone.utc) - timedelta(minutes=8)).isoformat()
+    job = {"source": "yahoo", "status": "polling", "started_at": old}
+    listing = {"status": "running", "updated_at": old}
+    monkeypatch.setattr(main, "get_scheduler", lambda: SimpleNamespace(
+        snapshot=lambda: {"status": "running", "sources": {"yahoo/1": job}},
+    ))
+    monkeypatch.setattr(main.app.state, "marketminute_worker", SimpleNamespace(snapshot=lambda: listing), raising=False)
+    report = main.metrics().body.decode()
+    assert 'source_poll_unhealthy{source="yahoo"} 1.0' in report
+    assert 'source_poll_unhealthy{source="marketminute"} 1.0' in report
+    assert 'source_poll_unhealthy{source="businesswire"} 0.0' in report
+    assert "yahoo/1" not in report
+    job["started_at"] = listing["updated_at"] = datetime.now(timezone.utc).isoformat()
+    report = main.metrics().body.decode()
+    assert 'source_poll_unhealthy{source="yahoo"} 0.0' in report
+    assert 'source_poll_unhealthy{source="marketminute"} 0.0' in report
+
+
+def test_normal_provider_pause_is_visible_but_does_not_count_as_a_stall():
+    job = {"source": "businesswire", "name": "Business Wire", "status": "waiting",
+           "finished_at": NOW.isoformat(), "feed_outcomes": {"skipped_backoff": 2}, "consecutive_failures": 1}
+    scheduler = {"status": "running", "sources": {"businesswire": job}}
+    assert polling_problems(scheduler, NOW) == {}
+    assert source_activity(scheduler, {})[0].status == "backoff"
+    scheduler["status"] = "stopped"
+    assert source_activity(scheduler, {}) == []
+
+
+def test_held_checks_are_separate_from_poll_failures_and_count_archives(config, db_session):
+    db = db_session
+    source_id = db.scalar(select(Source.id).where(Source.code == "businesswire"))
+    for n, code in enumerate([403, 307, 404]):
+        item = seed_article(db, slug=f"held-{n}", published_at=NOW)
+        url = f"http://www.businesswire.com/news/home/1000{n}/en/Report"
+        _, key = control_keys(url, "businesswire", "businesswire.com")
+        db.add(SourcePageControl(key=key, refusal_status=code))
+        db.add(ArticleEnrichment(article_id=item.id, source_id=source_id, page_url=url, feed_url=url, status="held"))
+        if n == 1:
+            db.add(ArticleBody(article_id=item.id, wire_key="bw:10001:en", body_json="{}"))
+    db.commit()
+    assert page_coverage(db)[0].model_dump() == {
+        "source": "Business Wire", "held": 3, "archived": 1, "forbidden": 1, "redirected": 1,
+        "linked": 0, "expired": 0, "expired_archived": 0, "expired_linked": 0,
+    }
+    news = list_news(db=db, include_unmapped=True)
+    assert [row.reader_status for row in news.items] == ["held", "archived", "held"]
+    assert source_problems(db, config, scheduler={"status": "running"}, listings={}) == {}

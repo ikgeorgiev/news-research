@@ -82,8 +82,7 @@ def sync_runtime_state(
         ticker_loader(db, settings.tickers_csv_path)
     )
     source_feeds = build_source_feeds(settings, db)
-    seed_sources(db, source_feeds)
-    return {"source_feeds": source_feeds, "ticker_sync": ticker_sync}
+    return {"source_feeds": seed_sources(db, source_feeds), "ticker_sync": ticker_sync}
 
 
 def _poll_feed(
@@ -237,7 +236,8 @@ def run_push_alerts(
         "failed": 0,
         "deactivated": 0,
     }
-    if total_inserted > 0:
+    # A ticker change on an existing row can also wake a watchlist.
+    if total_inserted > 0 or notify_failed:
         if push_dispatcher_is_active() and not notify_failed:
             return push_alerts
         try:

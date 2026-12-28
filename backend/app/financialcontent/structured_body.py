@@ -82,10 +82,18 @@ def build_reader_document(content, entry):
     bodies = tree.xpath('//*[@itemprop="articleBody"]')
     if len(bodies) != 1:
         raise ValueError("Ambiguous body")
-    body = bodies[0]
+    return build_document_from_element(content, bodies[0], entry, expected_text=entry["summary"])
+
+
+def build_document_from_element(content, body, entry, *, expected_text=None):
+    """Consume one verified HTML subtree. Only inert text and structure survive."""
+    if len(content) > MAX_ARCHIVE_BYTES:
+        raise ValueError("Body exceeds bound")
     for node in list(body.iterdescendants()):
         if isinstance(node.tag, str) and node.tag.lower() in DROP:
             node.drop_tree()
+    if expected_text is None:
+        expected_text = text_of(body)
     if len(list(body.iter())) > 30000:
         raise ValueError("Excessive body structure")
     blocks = []
@@ -163,7 +171,7 @@ def build_reader_document(content, entry):
     walk(body)
     if not blocks or len(blocks) > 2000:
         raise ValueError("Invalid body blocks")
-    if document_text(blocks) != tidy(entry["summary"]):
+    if document_text(blocks) != tidy(expected_text):
         raise ValueError("Structured text differs from validated body")
     doc = {
         "version": 1,
@@ -174,7 +182,7 @@ def build_reader_document(content, entry):
         "published_at": entry["published"],
         "blocks": blocks,
         "source_html_sha256": hashlib.sha256(content).hexdigest(),
-        "text_sha256": hashlib.sha256(entry["summary"].encode()).hexdigest(),
+        "text_sha256": hashlib.sha256(expected_text.encode()).hexdigest(),
     }
     if len(json.dumps(doc, ensure_ascii=False).encode()) > MAX_ARCHIVE_BYTES:
         raise ValueError("Archive exceeds bound")
@@ -191,10 +199,10 @@ def write_reader_archive(
     if doc is None:
         return "no_structured_body"
     key = entry.get("id", "")
-    valid_wire = re.fullmatch(r"bw:\d+:en", key)
-    if key.startswith("gnw:"):
-        identity = release_identity(entry["source"]["href"])
-        valid_wire = entry.get("_gnw_confirmation") and identity and identity == release_identity(None, key, "financialcontent")
+    identity = release_identity(entry["source"]["href"])
+    valid_wire = identity and identity == release_identity(None, key, "financialcontent") and (
+        re.fullmatch(r"bw:\d+:en", key) or (key.startswith("gnw:") and entry.get("_gnw_confirmation"))
+    )
     if (
         not valid_wire
         or doc["wire_key"] != entry["id"]

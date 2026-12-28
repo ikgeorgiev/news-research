@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import logging
+import re
 import threading
 import time
 from urllib.parse import quote_plus
@@ -20,6 +21,7 @@ from app.config import Settings
 from app.issuer_window import issuer_session
 from app.models import Source, Ticker
 from app.monitoring import observe_source_page_request
+from app.release_matching import release_identity
 
 logger = logging.getLogger(__name__)
 
@@ -138,13 +140,29 @@ def _normalized_businesswire_fetch_url(url: str) -> str:
     for token in ("%C2%AE", "%c2%ae", "%E2%84%A2", "%e2%84%a2", "®", "™"):
         path = path.replace(token, "")
     # Business Wire RSS links are often `http://...`, but article pages redirect
-    # to HTTPS. Page fetches deliberately do not follow redirects, so normalize
+    # to HTTPS. Page fetches disable automatic redirects, so normalize
     # the fetch URL to HTTPS up front while leaving persisted article URLs alone.
     return urlunparse(("https", parsed.netloc, path, "", "", ""))
 
 
 def _is_businesswire_article_url(url: str) -> bool:
     return _is_source_article_url(url, "businesswire.com")
+
+
+def _businesswire_canonical_hop(url: str, location: str | None) -> str | None:
+    """Only a slug change on the same HTTPS host, release ID and language."""
+    parsed = urlparse(url)
+    host = parsed.netloc.lower()
+    if not location or parsed.scheme != "https" or host not in {"www.businesswire.com", "businesswire.com"}:
+        return None
+    origin = "https://" + host
+    path = location.removeprefix(origin)
+    if not re.fullmatch(r"/news/home/[0-9]{12,20}/[a-z]{2}(?:/[A-Za-z0-9_~-][A-Za-z0-9._~()-]{0,511})?/?", path):
+        return None
+    target = origin + path
+    if path == parsed.path or release_identity(target) != release_identity(url):
+        return None
+    return target
 
 
 def _cache_source_page(
@@ -224,23 +242,44 @@ def _fetch_source_page_html(
     html_text: str | None = None
     status_code: int | None = None
     request_error: str | None = None
-    request_started = time.perf_counter()
+    request_started = attempt_started = time.perf_counter()
+    hop = None
     try:
-        response = http_client.get_http_client().get(
-            fetch_url,
-            timeout=timeout_seconds,
-            headers=headers,
-            follow_redirects=False,
-        )
+        client = http_client.get_http_client()
+        response = client.get(fetch_url, timeout=timeout_seconds, headers=headers, follow_redirects=False)
         status_code = getattr(response, "status_code", None)
-        retry_after = getattr(response, "headers", {}).get("Retry-After")
+        response_headers = getattr(response, "headers", {})
+        retry_after = response_headers.get("Retry-After")
+        if status_code == 307 and not retry_after and config.source_code == "businesswire":
+            hop = _businesswire_canonical_hop(fetch_url, response_headers.get("Location"))
+        if hop:
+            first_duration = time.perf_counter() - request_started
+            try:
+                allowed = first_duration < timeout_seconds and store.reserve_redirect(
+                    permit, datetime.fromtimestamp(now_fn(), timezone.utc),
+                )
+            except Exception:
+                allowed = False
+            hop_started = time.perf_counter()
+            remaining = timeout_seconds - (hop_started - request_started)
+            if allowed and remaining > 0:
+                observe_source_page_request(config.source_code, status_code, first_duration)
+                attempt_started = hop_started
+                status_code = None
+                response = client.get(hop, timeout=remaining, headers=headers, follow_redirects=False)
+                status_code = response.status_code
+                retry_after = response.headers.get("Retry-After")
+            else:
+                hop = None
         if response.is_success and response.text:
             html_text = response.text
     except (httpx.RequestError, httpx.HTTPStatusError) as exc:
         request_error = type(exc).__name__
         html_text = None
 
-    request_seconds = time.perf_counter() - request_started
+    finished = time.perf_counter()
+    request_seconds = finished - request_started
+    observe_source_page_request(config.source_code, status_code, finished - attempt_started)
     try:
         outcome = store.finish(permit, status=status_code, retry_after=retry_after,
                                error=request_error, now=datetime.fromtimestamp(now_fn(), timezone.utc),
@@ -250,13 +289,10 @@ def _fetch_source_page_html(
         # The committed lease remains, so the page is not requested again until it expires.
         set_page_outcome(PageOutcome("transient", attempted=True, status=status_code))
 
-    # Include rejected/unmapped entries: article_latency alone cannot explain
-    # network work that delays the next poll without creating an article.
-    # Cache hits return above; nonempty HTML does not imply a validated page.
-    observe_source_page_request(config.source_code, status_code, request_seconds)
     logger.info("source_page_latency %s", json.dumps({
         "source": config.source_code,
         "page_url": fetch_url,
+        "canonical_hop": hop,
         "finished_at": datetime.now(timezone.utc).isoformat(),
         "request_ms": round(request_seconds * 1000, 3),
         "configured_timeout_seconds": timeout_seconds,
@@ -428,7 +464,8 @@ def build_source_feeds(settings: Settings, db: Session, *, now: datetime | None 
     return source_feeds
 
 
-def seed_sources(db: Session, source_feeds: list[SourceFeed]) -> None:
+def seed_sources(db: Session, source_feeds: list[SourceFeed]) -> list[SourceFeed]:
+    """Keep source metadata current and schedule only enabled sources."""
     existing = {
         row.code: row
         for row in db.scalars(select(Source).where(Source.code.in_([src.code for src in source_feeds]))).all()
@@ -455,8 +492,10 @@ def seed_sources(db: Session, source_feeds: list[SourceFeed]) -> None:
                 current.base_url = source.base_url
                 changed = True
 
+    enabled = [src for src in source_feeds if src.code not in existing or existing[src.code].enabled]
     if changed:
         db.commit()
+    return enabled
 
 
 is_source_article_url = _is_source_article_url

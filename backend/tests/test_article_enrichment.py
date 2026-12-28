@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app import article_enrichment as coverage, article_ingest
 from app.models import Article, ArticleEnrichment, ArticleTicker, RawFeedItem, Source, Ticker
 from app.ticker_context import load_ticker_context
-from tests.helpers import build_sqlite_session_factory, call_ingest, seed_source, seed_ticker
+from tests.helpers import build_sqlite_session_factory, call_ingest, seed_article, seed_source, seed_ticker
 
 HTML = """<article><h1>AllianceBernstein Closed-End Funds Announce Distribution Rates</h1>
 <table><tr><td>AllianceBernstein Global High Income Fund (NYSE: AWF)</td><td>$0.1</td></tr>
@@ -364,3 +364,46 @@ def test_expiry_and_disabled_source_do_not_fetch(case, monkeypatch, limit):
     monkeypatch.setattr(coverage, "_fetch_source_page_html", lambda *_: pytest.fail("unexpected page request"))
     assert coverage.process_one(case.factory) is None
     assert symbols(case) == {"AWF"}
+
+
+def test_stale_head_of_queue_does_not_delay_new_releases(case):
+    case.ingest()
+    now = coverage.utc_now()
+    with case.factory() as db:
+        live = db.scalar(select(ArticleEnrichment.article_id))
+        for n in range(4):
+            stale = seed_article(db, slug=f"old-{n}", published_at=now - timedelta(days=2))
+            db.add(ArticleEnrichment(
+                article_id=stale.id, source_id=case.source_id, page_url=stale.canonical_url, feed_url=FEED,
+                available_at=now - timedelta(hours=2), created_at=now - timedelta(days=2),
+                status="running" if n % 2 else "pending", lease_token="abandoned" if n % 2 else None,
+            ))
+        db.commit()
+    claim = coverage.claim_one(case.factory)
+    assert claim is not None and claim.article_id == live
+    with case.factory() as db:
+        rows = db.scalars(select(ArticleEnrichment).where(ArticleEnrichment.article_id != live)).all()
+        assert len(rows) == 4
+        assert all(r.status == "expired" and r.completed_at and r.lease_token is None for r in rows)
+
+
+def test_locked_job_is_skipped_and_overdue_refresh_is_still_delivered(case):
+    if case.engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL SKIP LOCKED")
+    case.ingest()
+    now = coverage.utc_now()
+    with case.factory() as db:
+        first_id = db.scalar(select(ArticleEnrichment.article_id))
+        second = seed_article(db, slug="refresh", published_at=now - timedelta(days=2))
+        second_id = second.id
+        db.add(ArticleEnrichment(
+            article_id=second_id, source_id=case.source_id, page_url=second.canonical_url, feed_url=FEED,
+            created_at=now - timedelta(days=2), available_at=now, status="notify", attempts=coverage.MAX_ATTEMPTS,
+        ))
+        db.commit()
+    with case.factory() as other:
+        other.get(ArticleEnrichment, first_id, with_for_update=True)
+        result = coverage.process_one(case.factory)
+        assert result["notification_ok"] and case.notifications[-1] == 0
+        assert other.get(ArticleEnrichment, second_id).status == "done"
+    assert coverage.claim_one(case.factory).article_id == first_id

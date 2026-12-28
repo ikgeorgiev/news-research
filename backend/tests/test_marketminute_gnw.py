@@ -20,8 +20,9 @@ from app.financialcontent.listings import BASE, GNW_ROUTE
 from app.financialcontent.runtime import FinancialContentWorker, MarketMinuteWorker
 from app.financialcontent.store import Store
 from app.models import Article, ArticleBody, RawFeedItem, Source
+from app.page_access import PageAccessStore, configure_page_access
 from app.pg_utils import to_psycopg_conninfo
-from app.push_scopes import PushScopeQuery, _scope_new_article_ids, build_push_payload
+from app.push_scopes import PushScopeQuery, build_push_payload, unseen_article_ids
 from app.routes.news import get_news_item
 from app.ticker_context import load_ticker_context
 from tests.helpers import call_ingest, seed_source, seed_ticker
@@ -244,9 +245,8 @@ def test_listing_baseline_waits_for_wire_without_refetching_or_duplicate_alerts(
             ["BGX"],
             ORIGINAL,
         )
-        assert _scope_new_article_ids(
-            db, scope_query=PushScopeQuery("watchlist", ("BGX",), provider, None, None), after_id=0, limit=9
-        ) == [aid]
+        scope = PushScopeQuery("watchlist", ("BGX",), provider, None, None)
+        assert db.scalars(unseen_article_ids(db, scope, subscription_id=None)).all() == [aid]
         assert f"{provider} · {TITLE}" in build_push_payload(db, article_ids=[aid], scope_keys=[])["body"]
         if provider == "FinancialContent":
             doc = json.loads(db.get(ArticleBody, aid).body_json)
@@ -327,6 +327,9 @@ def test_missing_or_conflicting_evidence_does_not_publish(worker, monkeypatch):
 
 def test_concurrent_native_and_two_gnw_mirrors_issue_one_notification(disposable_postgres_engine, stub_feed_io):
     factory = sessionmaker(bind=disposable_postgres_engine, autoflush=False)
+    # Worker threads need the same page controls. In-memory SQLite gives each
+    # thread its own empty database. The autouse fixture resets this after use.
+    configure_page_access(PageAccessStore(factory))
     with factory() as db:
         seed_ticker(db, symbol="BGX", fund_name=FUND)
         sid = seed_source(db, code="globenewswire", name="GlobeNewswire", base_url="https://www.globenewswire.com").id

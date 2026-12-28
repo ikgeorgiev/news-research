@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 from typing import TypedDict
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.constants import TITLE_DEDUP_WINDOW_HOURS
-from app.models import Article, ArticleTicker, RawFeedItem, Source
-from app.release_matching import article_wire_identities
+from app.models import Article, ArticleBody, ArticleEnrichment, ArticleTicker, PushReceipt, RawFeedItem, Source
+from app.reader_archive import load_reader_archive
+from app.release_matching import article_wire_identities, release_identity
 from app.ticker_extraction import canonical_businesswire_article_url, is_businesswire_article_url
 from app.utils import GENERAL_SOURCE_CODE, article_content_hash, canonicalize_url, normalize_title, sha256_str, to_utc
 
@@ -28,6 +30,47 @@ class _MergeStats(TypedDict):
     ticker_rows_relinked: int
     ticker_rows_updated: int
     ticker_rows_deleted: int
+
+
+def _merge_coverage(db: Session, winner: Article, duplicate_ids: set[int]) -> None:
+    """Keep the original reader document and page controls when their row loses a merge."""
+    ids = [winner.id, *duplicate_ids]
+    for model in (ArticleBody, ArticleEnrichment):
+        rows = db.scalars(select(model).where(model.article_id.in_(ids)).order_by(
+            (model.article_id == winner.id).desc(), model.created_at, model.article_id,
+        )).all()
+        if not rows:
+            continue
+        if model is ArticleBody and len({row.wire_key for row in rows}) > 1:
+            raise ValueError("Cannot merge different reader releases")
+        kept, *redundant = rows
+        for row in redundant:
+            db.delete(row)
+        if kept.article_id == winner.id:
+            continue
+        if isinstance(kept, ArticleBody):
+            document = load_reader_archive(db, kept.article_id)
+            identity = release_identity(winner.canonical_url)
+            if not document or (identity and release_identity(document["original_url"]) != identity):
+                raise ValueError("Cannot merge different reader releases")
+            kept.body_json = json.dumps({**document, "article_id": winner.id}, ensure_ascii=False)
+        kept.article_id = winner.id
+
+
+def _merge_receipts(db: Session, winner_id: int, duplicate_ids: set[int]) -> None:
+    """Keep the first actual send for each browser, including on a losing row."""
+    receipts: dict[int, PushReceipt] = {}
+    for row in db.scalars(select(PushReceipt).where(
+        PushReceipt.article_id.in_([winner_id, *duplicate_ids])
+    ).order_by((PushReceipt.article_id == winner_id).desc())):
+        kept = receipts.get(row.subscription_id)
+        if kept is None:
+            row.article_id = winner_id
+            receipts[row.subscription_id] = row
+        else:
+            if row.sent_at and (kept.sent_at is None or to_utc(row.sent_at) < to_utc(kept.sent_at)):
+                kept.sent_at = row.sent_at
+            db.delete(row)
 
 
 def _merge_duplicates_into_winner(
@@ -53,6 +96,9 @@ def _merge_duplicates_into_winner(
             continue
         raw_row.article_id = winner.id
         raw_items_relinked += 1
+
+    _merge_coverage(db, winner, duplicate_ids)
+    _merge_receipts(db, winner.id, duplicate_ids)
 
     for duplicate in duplicates:
         duplicate_summary = duplicate.summary or ""

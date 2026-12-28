@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -187,6 +188,7 @@ class PushSubscription(Base):
     expiration_time: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     alert_scopes_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     last_notified_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    receipts_initialized: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     manage_token_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     failure_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -194,6 +196,16 @@ class PushSubscription(Base):
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class PushReceipt(Base):
+    """One article per browser, across all scopes. NULL marks pre-existing matches."""
+    __tablename__ = "push_receipts"
+
+    subscription_id: Mapped[int] = mapped_column(ForeignKey("push_subscriptions.id", ondelete="CASCADE"), primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"), primary_key=True, index=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    subscription: Mapped[PushSubscription] = relationship()
 
 
 Index("ix_articles_published_id", Article.published_at, Article.id)

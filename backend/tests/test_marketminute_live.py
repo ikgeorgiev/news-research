@@ -19,7 +19,8 @@ from app.financialcontent.runtime import MarketMinuteWorker
 from app.financialcontent.store import Store
 from app.models import Article, RawFeedItem, Source
 from app.pg_utils import to_psycopg_conninfo
-from app.push_scopes import PushScopeQuery, _scope_new_article_ids, build_push_payload
+from app.push_scopes import PushScopeQuery, build_push_payload, unseen_article_ids
+from app.reader_archive import load_reader_archive
 from app.routes.news import get_news_item, list_news
 from app.ticker_context import load_ticker_context
 from tests.helpers import call_ingest, seed_source, seed_ticker
@@ -86,6 +87,13 @@ def test_listing_to_api_and_alert_uses_body_evidence_and_skips_baseline(worker, 
         article_id = json.loads(result)["article_id"]
     raw = db_session.scalar(select(RawFeedItem).where(RawFeedItem.article_id == article_id))
     assert raw.raw_link == URL and raw.raw_guid == "bw:20261211568208:en"
+    assert FUND not in json.dumps(raw.raw_payload_json)
+    document = load_reader_archive(db_session, article_id)
+    assert document["wire_key"] == raw.raw_guid and document["original_url"] == ORIGINAL
+    assert document["source_url"] == URL
+    assert document["blocks"] == [{
+        "type": "paragraph", "text": f"{FUND} (NYSE: BGX) announced a distribution to shareholders.",
+    }]
     item = get_news_item(article_id, db=db_session)
     assert (item.provider, item.source, item.url, item.tickers) == ("MarketMinute", "Business Wire", ORIGINAL, ["BGX"])
     assert item.summary is None
@@ -101,7 +109,7 @@ def test_listing_to_api_and_alert_uses_body_evidence_and_skips_baseline(worker, 
     assert [row.id for row in page.items] == [article_id]
     for provider, expected in (("Business Wire", []), ("MarketMinute", [article_id]), (None, [article_id])):
         scope = PushScopeQuery("watchlist", ("BGX",), provider, None, None)
-        assert _scope_new_article_ids(db_session, scope_query=scope, after_id=0, limit=10) == expected
+        assert db_session.scalars(unseen_article_ids(db_session, scope, subscription_id=None)).all() == expected
     payload = build_push_payload(db_session, article_ids=[article_id], scope_keys=["watchlist"])
     assert "MarketMinute · " + TITLE in payload["body"]
 
@@ -118,6 +126,26 @@ def test_listing_to_api_and_alert_uses_body_evidence_and_skips_baseline(worker, 
 def test_incomplete_or_conflicting_metadata_cannot_publish(worker, changes):
     with pytest.raises(InvalidArticle):
         marketminute.parse_entry(article_page(**changes), URL, TITLE, worker.selection_context())
+
+
+def test_marketminute_reader_uses_only_the_verified_release_and_keeps_table_structure(worker):
+    content = article_page(body=(
+        f"{FUND} (NYSE: BGX)</p><table><tr><th>Month</th><td>June</td></tr></table>"
+        "<script>unsafe</script><nav>unrelated</nav><p>Payment date"
+    ))
+    entry = marketminute.parse_entry(content, URL, TITLE, worker.selection_context(), include_reader=True)
+    blocks = entry["_reader_document"]["blocks"]
+    assert [b["type"] for b in blocks] == ["paragraph", "table", "paragraph"]
+    assert blocks[1]["rows"][0][1]["text"] == "June"
+    assert not any(token in str(blocks) for token in ("unsafe", "unrelated", "View source"))
+
+
+def test_ambiguous_reader_body_does_not_suppress_valid_metadata(worker):
+    content = article_page().replace(b"</article></article>", b"</article><article>Related story</article></article>")
+    entry = marketminute.parse_entry(content, URL, TITLE, worker.selection_context(), include_reader=True)
+    assert entry["id"] == "bw:20261211568208:en"
+    assert "BGX" in entry["_page_ticker_hits"]
+    assert "_reader_document" not in entry
 
 
 def test_linked_quote_without_release_evidence_does_not_create_article(worker, db_session):

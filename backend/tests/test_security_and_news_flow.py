@@ -680,7 +680,43 @@ def test_timestamp_fallback_helpers_return_epoch_for_fully_legacy_rows():
     assert _first_seen_at_for_response(row) == EPOCH_UTC
 
 
-def test_both_news_cursors_traverse_legacy_rows_without_any_timestamps(db_session: Session):
+def test_received_sort_finds_late_arrivals_and_pages_both_routes_in_lockstep(db_session: Session):
+    db = db_session
+    today = datetime(2026, 12, 28, 12, 2, tzinfo=timezone.utc)
+    ticker = Ticker(symbol="KF", active=True)
+    db.add(ticker)
+    current = seed_article(db, slug="latest-publication", published_at=today)
+    late = seed_article(db, slug="delayed", published_at=today - timedelta(days=13))
+    tied = seed_article(db, slug="delayed-2", published_at=today - timedelta(days=4))
+    current.first_seen_at = today
+    late.first_seen_at = tied.first_seen_at = today + timedelta(microseconds=1)
+    for row in (current, late, tied):
+        db.add(ArticleTicker(article_id=row.id, ticker_id=ticker.id))
+    db.commit()
+    options = dict(db=db, ticker="KF", limit=1)
+    published = list_news(**options)
+    assert published.items[0].id == current.id
+    received = list_news(**options, sort="received", include_global_summary=True)
+    assert received.meta["sort"] == "received"
+    assert received.items[0].id == tied.id
+    assert received.global_summary.tracked_ids == [tied.id, late.id, current.id]
+    ids = list_news_ids(**options, sort="received", cursor=received.next_cursor)
+    assert ids.ids == [late.id]
+    final = list_news(**options, sort="received", cursor=ids.next_cursor)
+    assert [item.id for item in final.items] == [current.id]
+    assert final.next_cursor is None
+    # Date ranges always filter publication time.
+    assert list_news_ids(**options, sort="received", from_=today).ids == [current.id]
+    for route in (list_news, list_news_ids):
+        with pytest.raises(HTTPException) as exc:
+            route(**options, cursor=received.next_cursor)
+        assert exc.value.status_code == 400
+        with pytest.raises(HTTPException):
+            route(**options, cursor=published.next_cursor, sort="received")
+
+
+@pytest.mark.parametrize("sort", ["published", "received"])
+def test_both_news_cursors_traverse_legacy_rows_without_any_timestamps(db_session: Session, sort):
     # Older databases can contain rows that predate the timestamp constraints.
     engine = db_session.get_bind()
     legacy = Article.__table__.to_metadata(MetaData())
@@ -697,7 +733,7 @@ def test_both_news_cursors_traverse_legacy_rows_without_any_timestamps(db_sessio
     for route in (list_news, list_news_ids):
         cursor = None
         for expected_id in (dated_id, newer_id, older_id):
-            page = route(db=db_session, limit=1, include_unmapped=True, cursor=cursor)
+            page = route(db=db_session, limit=1, include_unmapped=True, sort=sort, cursor=cursor)
             ids = page.ids if route is list_news_ids else [item.id for item in page.items]
             assert ids == [expected_id]
             cursor = page.next_cursor

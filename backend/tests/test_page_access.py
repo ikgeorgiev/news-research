@@ -38,13 +38,19 @@ def transport(pg, monkeypatch):
     calls = []
     cache = OrderedDict()
 
-    def fetch(status, url=URL, retry_after=None):
+    def fetch(status, url=URL, retry_after=None, location=None, after_redirect=200):
         def get(request_url, **kwargs):
+            assert kwargs["follow_redirects"] is False
+            assert 0 < kwargs["timeout"] <= 4
+            code = status if request_url == url else after_redirect
             calls.append(request_url)
+            headers = {"Retry-After": retry_after} if retry_after else {}
+            if location:
+                headers["Location"] = location if request_url == url else URL
             return httpx.Response(
-                status,
-                content=b"<p>Complete saved fixture</p>" if status == 200 else b"",
-                headers={"Retry-After": retry_after} if retry_after else {},
+                code,
+                content=b"<p>Complete saved fixture</p>" if code == 200 else b"",
+                headers=headers,
             )
 
         monkeypatch.setattr(sources.http_client, "get_http_client", lambda: SimpleNamespace(get=get))
@@ -62,6 +68,61 @@ def transport(pg, monkeypatch):
         )
 
     return fetch, clock, calls, cache
+
+
+@pytest.mark.parametrize("origin", ["", "https://www.businesswire.com"])
+def test_one_same_release_canonical_hop_preserves_lease_and_cache(pg, transport, origin):
+    fetch, clock, calls, _ = transport
+    path = "/news/home/20261030264836/en/Updated-Title"
+    assert fetch(307, location=origin + path)
+    assert fetch(200)
+    assert calls == [URL, "https://www.businesswire.com" + path]
+    with pg[1]() as db:
+        key = control_keys(URL, CFG.source_code, CFG.hostname_suffix)[1]
+        page = db.get(SourcePageControl, key)
+        assert page.network_attempts == 2 and page.last_status == 200
+        assert page.refusal_status is None and page.lease_token is None
+
+
+@pytest.mark.parametrize("status", [307, 403, 429])
+def test_canonical_hop_never_chains_or_bypasses_a_refusal(transport, status):
+    fetch, clock, calls, cache = transport
+    target = URL + "-corrected"
+    assert fetch(307, location=target, after_redirect=status) is None
+    assert page_access.get_page_outcome().status == status
+    cache.clear()
+    assert fetch(200) is None
+    assert calls == [URL, target]
+
+
+@pytest.mark.parametrize("target", [
+    None, URL, OTHER, URL.replace("/en/", "/fr/"),
+    URL.replace("https:", "http:"), URL.replace("https:", ""),
+    URL.replace("www.", "feed."), URL.replace("www.", "untrusted@www."),
+    URL.replace("www.businesswire.com", "www.businesswire.com.example.org"),
+    URL.replace(".com/", ".com:443/"), URL + "?query", URL + "#hash",
+    URL + "%2f", URL + "/../page", URL + "\\other", URL + "\n",
+])
+def test_only_safe_canonical_targets_are_accepted(target):
+    assert sources._businesswire_canonical_hop(URL, target) is None
+
+
+def test_held_redirect_is_not_replayed_and_retry_after_stops_a_hop(transport):
+    fetch, clock, calls, cache = transport
+    assert fetch(307, location=URL + "-title", retry_after="120") is None
+    clock[0] += 300
+    cache.clear()
+    assert fetch(200) is None
+    assert calls == [URL]
+
+
+def test_concurrent_host_backoff_or_expired_lease_stops_redirect(pg):
+    store = pg[0]
+    permit = store.claim(URL, CFG, NOW, 4)
+    assert not store.reserve_redirect(permit, NOW + timedelta(minutes=2))
+    other = store.claim(OTHER, CFG, NOW, 4)
+    store.finish(other, status=429, now=NOW)
+    assert not store.reserve_redirect(permit, NOW)
 
 
 @pytest.mark.parametrize("status", [401, 403, 404])

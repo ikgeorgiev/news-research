@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import feedparser
 import pytest
 from sqlalchemy import event, func, select
 
@@ -192,6 +193,15 @@ def test_known_item_in_a_second_feed_is_recorded_once(db_session, poll):
     poll(feed, feed_url=OTHER_FEED, **registry)
     assert (poll.checked, poll.raw_updates) == ([MAPPED], 0)
     assert db_session.scalar(select(RawFeedItem.fetched_at)) == seen_at
+
+
+@pytest.mark.filterwarnings("error::DeprecationWarning")
+def test_fingerprint_distinguishes_an_explicit_update_from_an_rss_publication():
+    entry = feedparser.parse(rss(MAPPED)).entries[0]
+    [item] = article_ingest.prepare_feed_entries([entry], datetime.now(timezone.utc))
+    before = entry_fingerprint(item)
+    entry["updated"] = entry["published"]
+    assert entry_fingerprint(item) != before
 
 
 @pytest.mark.parametrize(("age", "expected"), [(timedelta(minutes=59), 0), (RECHECK_INTERVAL, 1)])

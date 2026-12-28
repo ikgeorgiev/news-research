@@ -25,6 +25,39 @@ function renderReader(article: NewsItem, openArticle = vi.fn<(item: NewsItem, ev
 }
 
 describe("in-app article reader", () => {
+  it.each(["expired", "held"] as const)("shows both sources immediately for %s checks", async status => {
+    const fetch = vi.fn()
+    vi.stubGlobal("fetch", fetch)
+    const yahoo = "https://finance.yahoo.com/markets/stocks/articles/distributions-120000123.html"
+    const article = {
+      ...item, url: document.original_url, reader_status: status, summary: "Saved excerpt.",
+      release_links: { alternate_name: "Yahoo Finance", alternate_url: yahoo, original_url: document.original_url },
+    }
+    renderReader(article)
+    expect(screen.getByRole("link", { name: /Open Yahoo Finance:/ })).toHaveAttribute("href", yahoo)
+    fireEvent.click(screen.getByRole("button", { name: /Read excerpt:/ }))
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent(status === "expired" ? "archive check expired" : "publisher declined")
+    expect(dialog).toHaveTextContent("Saved excerpt")
+    expect(screen.getByRole("link", { name: "Open Yahoo Finance" })).toHaveAttribute("href", yahoo)
+    expect(screen.getByRole("link", { name: "Open Business Wire" })).toHaveAttribute("href", document.original_url)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it("discards unsafe and mismatched alternate links", () => {
+    const rejected = [
+      { original_url: document.original_url, alternate_url: "javascript:alert(1)" },
+      { original_url: document.original_url + "other", alternate_url: "https://user@example.com/news" },
+      { original_url: document.original_url.replace("641475", "641476"), alternate_url: "https://finance.yahoo.com/news/other.html" },
+    ]
+    for (const pair of rejected) {
+      const { unmount } = renderReader({ ...item, url: document.original_url, reader_status: "held",
+        release_links: { ...pair, alternate_name: "Other site" } })
+      expect(screen.queryByRole("link", { name: /Other site/ })).not.toBeInTheDocument()
+      unmount()
+    }
+  })
+
   it("fetches only on explicit open, renders separate paragraphs and real cells, and restores focus", async () => {
     const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => document })
     vi.stubGlobal("fetch", fetch)

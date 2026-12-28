@@ -4,7 +4,7 @@ import { CSSProperties, MouseEvent, useEffect, useMemo, useRef, useState } from 
 import { createPortal } from "react-dom"
 import { buildApiUrl } from "@/lib/api-base"
 import { ArticleBody, parseArticleBody } from "@/lib/article-body"
-import { articleLink, itemWireLink } from "@/lib/article-link"
+import { articleLink, itemWireLink, readerLinks, stoppedCheck } from "@/lib/article-link"
 import { readableParagraphs, readableTable, readingMinutes } from "@/lib/article-layout"
 import { NewsItem } from "@/lib/types"
 
@@ -58,6 +58,7 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
   const [fontSize, setFontSize] = useState(18)
   const [theme, setTheme] = useState("paper")
   const link = articleLink(item, document)
+  const links = readerLinks(item, document)
   const publisher = link?.original ? link.publisher : item.provider || item.source
   const plainText = item.summary?.trim() ?? ""
   const shortExcerpt = !document && plainText.length <= 900
@@ -85,11 +86,13 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
   }, [])
 
   useEffect(() => {
-    const abort = new AbortController()
     setDocument(null)
-    setLoading(true)
+    setLoading(!stoppedCheck(item))
     if (progressBar.current) progressBar.current.style.width = "0%"
     scroll.current?.scrollTo?.(0, 0)
+    // The feed already checked for an archive. Show the sources immediately.
+    if (stoppedCheck(item)) return
+    const abort = new AbortController()
     const timeout = setTimeout(() => { abort.abort(); setDocument(null); setLoading(false) }, 5000)
     fetch(buildApiUrl(`/api/v1/news/${item.id}/body`), { signal: abort.signal })
       .then(async response => response.ok ? parseArticleBody(await response.json(), item.id, item.title, itemWireLink(item)?.wireKey) : null)
@@ -155,16 +158,29 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
               </div>
               <div className="reader-source-row">
                 <div className="reader-tickers">{item.tickers.map(ticker => <span key={ticker}>{ticker}</span>)}</div>
-                {link && <a className="reader-publisher-link" href={link.url} target="_blank" rel="noopener noreferrer"
-                  onClick={event => openArticle({ ...item, url: link.url }, event)}>Open {link.publisher} <span aria-hidden="true">↗</span></a>}
+                <div className="reader-links">
+                  {links.map(source => (
+                    <a className="reader-publisher-link" key={source.url} href={source.url}
+                      target="_blank" rel="noopener noreferrer"
+                      onClick={event => openArticle({ ...item, url: source.url }, event)}>
+                      Open {source.publisher} <span aria-hidden="true">↗</span>
+                    </a>
+                  ))}
+                </div>
               </div>
             </header>
             <div className="reader-content">
               {loading ? <div className="reader-loading" role="status"><p>Opening article…</p><span /><span /><span /></div>
                 : document ? <ArticleBodyContent document={document} /> : <>
-                  <aside className="reader-fallback-note">{shortExcerpt
+                  <aside className="reader-fallback-note">{stoppedCheck(item)
+                    ? <>{item.reader_status === "held"
+                      ? "The publisher declined or redirected the archive request."
+                      : "The archive check expired."} {links.length > 1
+                      ? "You can also read this release on " + links[0].publisher + "."
+                      : "You can still open the original source."}</>
+                    : shortExcerpt
                     ? "Only a news excerpt is available here. Use the source link for the full article."
-                    : "Reading the saved text. Some tables and formatting may be unavailable; the source link has the publisher’s layout."}</aside>
+                    : "Reading the saved text. The source link has the publisher’s original layout and tables."}</aside>
                   {plainText ? readableParagraphs(plainText).map((paragraph, n) => <p key={n}>{paragraph}</p>) : <p>No article text is available yet.</p>}
                 </>}
             </div>

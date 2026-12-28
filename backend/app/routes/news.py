@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.dialects.postgresql import aggregate_order_by
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -21,9 +21,10 @@ from app.article_filters import (
 )
 from app.database import get_db
 from app.deps import require_admin_api_key
-from app.models import Article, ArticleTicker, Ticker
+from app.models import Article, ArticleBody, ArticleEnrichment, ArticleTicker, Ticker
 from app.query_utils import iter_chunks, prefix_literal_pattern
 from app.reader_archive import ReaderArchiveInvalidError, load_reader_archive
+from app.reader_links import release_links
 from app.schemas import (
     MarkAlertsSentRequest,
     MarkAlertsSentResponse,
@@ -34,7 +35,7 @@ from app.schemas import (
     TickerItem,
     TickerListResponse,
 )
-from app.utils import clean_summary_text, decode_cursor, encode_cursor, to_utc
+from app.utils import NewsSort, clean_summary_text, decode_cursor, encode_cursor, to_utc
 
 news_router = APIRouter()
 
@@ -87,15 +88,17 @@ def _parse_aggregated_symbols(value: object) -> list[str]:
     return unique
 
 
-def _apply_news_cursor(query, *, cursor: str | None = None):
-    sort_key = article_sort_timestamp()
-    cursor_payload = decode_cursor(cursor) if cursor else None
-    if cursor_payload:
-        cursor_published, cursor_id = cursor_payload
+def _apply_news_cursor(query, *, sort: NewsSort, cursor: str | None = None):
+    sort_key = article_sort_timestamp(sort)
+    if cursor:
+        cursor_payload = decode_cursor(cursor, sort=sort)
+        if cursor_payload is None:
+            raise HTTPException(status_code=400, detail="Invalid cursor for this sort order")
+        cursor_time, cursor_id = cursor_payload
         query = query.where(
             or_(
-                sort_key < cursor_published,
-                and_(sort_key == cursor_published, Article.id < cursor_id),
+                sort_key < cursor_time,
+                and_(sort_key == cursor_time, Article.id < cursor_id),
             )
         )
     return query, sort_key
@@ -112,6 +115,7 @@ def _build_news_page_subquery(
     include_unmapped_from_provider: str | None = None,
     from_: datetime | None = None,
     to: datetime | None = None,
+    sort: NewsSort = "published",
     cursor: str | None = None,
     limit: int | None = None,
     article_id: int | None = None,
@@ -127,7 +131,7 @@ def _build_news_page_subquery(
         from_=from_,
         to=to,
     )
-    query, sort_key = _apply_news_cursor(query, cursor=cursor)
+    query, sort_key = _apply_news_cursor(query, sort=sort, cursor=cursor)
     if article_id is not None:
         query = query.where(Article.id == article_id)
     query = query.with_only_columns(
@@ -150,7 +154,7 @@ def _build_news_page_subquery(
     return query.subquery("news_page")
 
 
-def _serialize_news_item(row: object) -> NewsItem:
+def _serialize_news_item(row: object, links=None) -> NewsItem:
     return NewsItem(
         id=row.id,
         read_key=row.read_key,
@@ -159,6 +163,8 @@ def _serialize_news_item(row: object) -> NewsItem:
         source=row.source,
         provider=row.provider,
         summary=clean_summary_text(row.summary),
+        reader_status=row.reader_status,
+        release_links=links,
         published_at=_published_at_for_response(row),
         first_seen_at=_first_seen_at_for_response(row),
         alert_sent_at=to_utc(row.alert_sent_at) if row.alert_sent_at is not None else None,
@@ -221,14 +227,20 @@ def _build_enriched_news_select(db: Session, news_page):
                 fallback_provider_name_col=news_page.c.provider_name,
             ).label("provider"),
             ticker_agg.c.tickers.label("tickers"),
+            case(
+                (ArticleBody.article_id.is_not(None), "archived"),
+                (ArticleEnrichment.status.in_(("held", "expired")), ArticleEnrichment.status),
+            ).label("reader_status"),
         )
         .select_from(news_page.outerjoin(ticker_agg, ticker_agg.c.article_id == news_page.c.id))
+        .outerjoin(ArticleBody, ArticleBody.article_id == news_page.c.id)
+        .outerjoin(ArticleEnrichment, ArticleEnrichment.article_id == news_page.c.id)
         .order_by(news_page.c.sort_ts.desc(), news_page.c.id.desc())
     )
 
 
-def _build_global_summary(db: Session) -> NewsGlobalSummary | None:
-    sort_key = article_sort_timestamp()
+def _build_global_summary(db: Session, sort: NewsSort) -> NewsGlobalSummary | None:
+    sort_key = article_sort_timestamp(sort)
     provider_name = GENERAL_UNMAPPED_PROVIDER
     base_condition = mapped_or_provider_unmapped_condition(
         provider_name,
@@ -298,6 +310,7 @@ def list_news_ids(
     from_: FromTimestamp = None,
     to: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_NEWS_IDS_PAGE_SIZE)] = MAX_NEWS_IDS_PAGE_SIZE,
+    sort: NewsSort = "published",
     cursor: str | None = None,
     db: Session = Depends(get_db),
 ):
@@ -312,7 +325,7 @@ def list_news_ids(
         from_=from_,
         to=to,
     )
-    query, sort_key = _apply_news_cursor(query, cursor=cursor)
+    query, sort_key = _apply_news_cursor(query, sort=sort, cursor=cursor)
 
     id_query = (
         query.with_only_columns(
@@ -331,7 +344,7 @@ def list_news_ids(
     next_cursor = None
     if has_more and rows:
         last_id, _last_read_key, last_sort_ts = rows[-1]
-        next_cursor = encode_cursor(last_sort_ts, last_id)
+        next_cursor = encode_cursor(last_sort_ts, last_id, sort=sort)
     return NewsIdsResponse(ids=ids, read_keys=read_keys, next_cursor=next_cursor)
 
 
@@ -347,6 +360,7 @@ def list_news(
     to: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     include_global_summary: bool = False,
+    sort: NewsSort = "published",
     cursor: str | None = None,
     db: Session = Depends(get_db),
 ):
@@ -361,20 +375,22 @@ def list_news(
         from_=from_,
         to=to,
         cursor=cursor,
+        sort=sort,
         limit=limit + 1,
     )
     rows = db.execute(_build_enriched_news_select(db, news_page)).all()
     has_more = len(rows) > limit
     rows = rows[:limit]
 
-    items = [_serialize_news_item(row) for row in rows]
+    links = release_links(db, (row.id for row in rows if row.reader_status in ("held", "expired")))
+    items = [_serialize_news_item(row, links.get(row.id)) for row in rows]
 
     next_cursor = None
     if has_more and rows:
         last = rows[-1]
-        next_cursor = encode_cursor(last.sort_ts, last.id)
+        next_cursor = encode_cursor(last.sort_ts, last.id, sort=sort)
 
-    global_summary = _build_global_summary(db) if include_global_summary else None
+    global_summary = _build_global_summary(db, sort) if include_global_summary else None
 
     return NewsListResponse(
         items=items,
@@ -382,7 +398,7 @@ def list_news(
         meta={
             "count": len(items),
             "limit": limit,
-            "sort": "latest",
+            "sort": "received" if sort == "received" else "latest",
         },
         global_summary=global_summary,
     )
@@ -398,7 +414,8 @@ def get_news_item(article_id: int, db: Session = Depends(get_db)):
     row = db.execute(_build_enriched_news_select(db, news_page)).first()
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
-    return _serialize_news_item(row)
+    links = release_links(db, [row.id]) if row.reader_status in ("held", "expired") else {}
+    return _serialize_news_item(row, links.get(row.id))
 
 
 @news_router.get("/news/{article_id}/body")

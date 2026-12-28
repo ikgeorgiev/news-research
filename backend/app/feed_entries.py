@@ -33,6 +33,7 @@ BUSINESSWIRE_GUID_LANG_PATTERN = re.compile(
 @dataclass(slots=True)
 class EntryResult:
     created_article: bool = False
+    tickers_changed: bool = False
     persisted_raw: bool = False
     has_article: bool = False
     used_page_fetch: bool = False

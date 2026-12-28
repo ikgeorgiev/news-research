@@ -81,6 +81,8 @@ def test_sources_disabled_in_the_database_are_not_polled(db_session, monkeypatch
 
     monkeypatch.setattr("app.ingestion.ingest_feed", unexpected)
     assert run_feed_ingestion(db_session, config, source_feeds=feeds) == ([], 0, 0, 0, False)
+    planned = sync_runtime_state(db_session, config, ticker_loader=lambda *_: {})
+    assert planned["source_feeds"] == []
 
 
 def test_one_broken_feed_does_not_starve_the_feeds_after_it(db_session, monkeypatch):

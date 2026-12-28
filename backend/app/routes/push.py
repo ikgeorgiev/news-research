@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 import secrets
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
-from app.models import PushSubscription
-from app.push_alerts import hash_manage_token, normalize_scopes, push_runtime_enabled, seed_last_notified_watermarks
+from app.models import PushReceipt, PushSubscription
+from app.push_alerts import hash_manage_token, normalize_scopes, push_runtime_enabled
+from app.push_scopes import configure_push_scopes
 from app.schemas import (
     PushDeleteRequest,
     PushDeleteResponse,
@@ -21,16 +21,6 @@ from app.schemas import (
 )
 
 push_router = APIRouter()
-
-
-def _subscription_log_context(*, endpoint: str, subscription_id: int | None = None) -> str:
-    try:
-        endpoint_host = (urlsplit(endpoint).hostname or "").strip()[:120] or "unknown"
-    except ValueError:
-        endpoint_host = "unknown"
-    if subscription_id is None:
-        return f"endpoint_host={endpoint_host}"
-    return f"subscription_id={subscription_id} endpoint_host={endpoint_host}"
 
 
 def _require_push_runtime_enabled() -> str:
@@ -67,18 +57,11 @@ def _apply_subscription_update(
     expiration_time: int | None,
     scopes: dict[str, object],
 ) -> dict[str, int]:
-    watermarks, seeded = seed_last_notified_watermarks(
-        db,
-        scopes=scopes,
-        existing=subscription.last_notified_json,
-        subscription_context=_subscription_log_context(endpoint=endpoint, subscription_id=subscription.id),
-    )
+    seeded = configure_push_scopes(db, subscription, scopes)
     subscription.endpoint = endpoint
     subscription.key_p256dh = p256dh
     subscription.key_auth = auth
     subscription.expiration_time = expiration_time
-    subscription.alert_scopes_json = scopes
-    subscription.last_notified_json = watermarks
     if not subscription.active:
         subscription.failure_count = 0
     subscription.active = True
@@ -186,7 +169,7 @@ def delete_push_subscription(payload: PushDeleteRequest, db: Session = Depends(g
     if not endpoint:
         return PushDeleteResponse(deleted=False)
 
-    subscription = db.scalar(select(PushSubscription).where(PushSubscription.endpoint == endpoint))
+    subscription = db.scalar(select(PushSubscription).where(PushSubscription.endpoint == endpoint).with_for_update())
     if subscription is None:
         return PushDeleteResponse(deleted=False)
 
@@ -194,6 +177,8 @@ def delete_push_subscription(payload: PushDeleteRequest, db: Session = Depends(g
     if not secrets.compare_digest(provided_hash, subscription.manage_token_hash):
         raise HTTPException(status_code=401, detail="Invalid manage token")
 
+    # SQLite can reuse the deleted row ID with foreign keys disabled.
+    db.execute(delete(PushReceipt).where(PushReceipt.subscription_id == subscription.id))
     db.delete(subscription)
     db.commit()
     return PushDeleteResponse(deleted=True)

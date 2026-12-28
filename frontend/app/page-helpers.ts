@@ -34,15 +34,16 @@ export function formatDetailedDate(iso: string | null | undefined): string {
   const timeStr = date.toTimeString().split(" ")[0]
   const now = Date.now()
   const then = date.getTime()
-  const secondsAgo = Math.max(1, Math.floor((now - then) / 1000))
+  const secondsAgo = Math.floor((now - then) / 1000)
+  if (secondsAgo < 0) return `${dateStr} ${timeStr}`
   let relative = ""
 
   if (secondsAgo < 60) {
-    relative = `${secondsAgo} secs`
+    relative = `${secondsAgo} sec`
   } else {
     const minutesAgo = Math.floor(secondsAgo / 60)
     if (minutesAgo < 60) {
-      relative = `${minutesAgo} mins`
+      relative = `${minutesAgo} min`
     } else {
       const hoursAgo = Math.floor(minutesAgo / 60)
       if (hoursAgo < 24) {
@@ -54,7 +55,7 @@ export function formatDetailedDate(iso: string | null | undefined): string {
     }
   }
 
-  return `${dateStr} ${timeStr} (${relative})`
+  return `${dateStr} ${timeStr} (${relative} ago)`
 }
 
 export function mergeUniqueNewsItems(...groups: NewsItem[][]): NewsItem[] {

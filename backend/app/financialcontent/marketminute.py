@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import re
 from urllib.parse import unquote, urljoin, urlsplit
@@ -10,6 +10,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from lxml import html
 
 from app.financialcontent.financialcontent_adapter import InvalidArticle
+from app.financialcontent.structured_body import build_document_from_element
 from app.release_matching import WireIdentity, businesswire_original_url, release_identity
 from app.sources import MARKETMINUTE_BASE, PAGE_FETCH_CONFIGS
 from app.ticker_extraction import extract_source_html_tickers
@@ -70,6 +71,7 @@ class Release:
     wire: WireIdentity | None
     published: datetime | None
     ticker_hits: dict[str, tuple[str, float]]
+    article: html.HtmlElement = field(repr=False, compare=False)
 
 
 def read_release(content: bytes, url: str, title: str, context) -> Release:
@@ -103,10 +105,10 @@ def read_release(content: bytes, url: str, title: str, context) -> Release:
         PAGE_FETCH_CONFIGS["businesswire"],
         symbol_keywords=context.symbol_keywords,
     )
-    return Release(headline, wire, published if published and published.tzinfo else None, hits)
+    return Release(headline, wire, published if published and published.tzinfo else None, hits, article)
 
 
-def parse_entry(content: bytes, url: str, title: str, context) -> dict:
+def parse_entry(content: bytes, url: str, title: str, context, *, include_reader=False) -> dict:
     release = read_release(content, url, title, context)
     if (
         release.headline != title
@@ -116,7 +118,7 @@ def parse_entry(content: bytes, url: str, title: str, context) -> dict:
     ):
         raise InvalidArticle("Missing or conflicting MarketMinute headline, publication time or wire identity")
     wire_id = release.wire[1]
-    return {
+    entry = {
         "id": f"bw:{wire_id}:en",
         "link": url,
         "title": title,
@@ -125,3 +127,29 @@ def parse_entry(content: bytes, url: str, title: str, context) -> dict:
         "source": {"title": "Business Wire", "href": businesswire_original_url(release.wire)},
         "_page_ticker_hits": release.ticker_hits,
     }
+    if include_reader and release.ticker_hits:
+        try:
+            entry["_reader_document"] = _reader_document(content, release.article, entry)
+        except ValueError as exc:
+            # A layout we cannot reproduce must not suppress a verified headline.
+            entry["_reader_error"] = str(exc)
+    return entry
+
+
+def _reader_document(content, article, entry):
+    # MarketMinute sometimes nests the release inside an outer article.
+    # Never include adjacent cards, menus, or the link back to the original.
+    bodies = article.xpath("descendant-or-self::article[not(.//article)]")
+    if len(bodies) != 1:
+        raise ValueError("Ambiguous MarketMinute body")
+    body = bodies[0]
+    links = body.xpath(".//*[@id='mmgallerylink'] | .//p[contains(., 'View source version on businesswire.com')]")
+    wire = release_identity(entry["source"]["href"])
+    if not any(release_identity(href) == wire for node in links for href in node.xpath(".//a/@href")):
+        raise ValueError("Original link outside release body")
+    for node in body.xpath(".//nav | .//aside | .//footer | .//header") + links:
+        if node.getparent() is not None:
+            node.drop_tree()
+    doc = build_document_from_element(content, body, entry)
+    doc.update(body_kind="republisher_body", identity_validation="wire_id_title_date")
+    return doc

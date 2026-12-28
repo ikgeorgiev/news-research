@@ -1,6 +1,15 @@
 groups:
   - name: backend-alerts
     rules:
+      - alert: SourcePollUnhealthy
+        expr: source_poll_unhealthy{job="backend"} == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "News polling needs attention for {{ $labels.source }}"
+          description: "A poll is stalled or repeatedly failing on {{ $labels.instance }}. Check /api/v1/sources/status."
+
       - alert: IngestionCycleStalled
         expr: |
           (

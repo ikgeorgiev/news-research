@@ -41,6 +41,31 @@ export function itemWireLink(item: NewsItem) {
   return originalWireLink(item.url) ?? citedWireLink(item)
 }
 
+export function stoppedCheck(item: NewsItem) {
+  return item.reader_status === "held" || item.reader_status === "expired"
+}
+
+export function excerptOnly(item: NewsItem) {
+  return stoppedCheck(item) && (item.summary?.trim().length ?? 0) <= 900
+}
+
+export function readerLinks(item: NewsItem, body?: ArticleBody | null): ArticleLink[] {
+  const primary = articleLink(item, body)
+  const fallback = primary ? [primary] : []
+  const pair = item.release_links
+  if (!pair || !stoppedCheck(item) || body) return fallback
+  const original = originalWireLink(pair.original_url)
+  const expected = itemWireLink(item)
+  const alternate = safeUrl(pair.alternate_url)
+  if (original?.publisher !== "Business Wire" || (expected && original.wireKey !== expected.wireKey)
+    || !alternate || alternate.protocol !== "https:" || alternate.port || !pair.alternate_name
+    || originalWireLink(alternate.href)) return fallback
+  return [
+    { url: alternate.href, publisher: pair.alternate_name, original: false },
+    original,
+  ]
+}
+
 /** Presentation only: never changes stored source, deduplication identity or arrival times. */
 export function articleLink(item: NewsItem, body?: ArticleBody | null): ArticleLink | null {
   const direct = originalWireLink(item.url)

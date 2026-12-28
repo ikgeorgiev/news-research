@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react"
 
 import { fetchNews, fetchTickers } from "@/lib/api"
 import { buildApiUrl } from "@/lib/api-base"
-import { NewsItem, NewsResponse, TickerItem, Watchlist } from "@/lib/types"
+import { NewsItem, NewsResponse, NewsSort, TickerItem, Watchlist } from "@/lib/types"
+import { persistValue, readEnumValue } from "@/lib/local-storage"
 import { useEventSource } from "@/hooks/useEventSource"
 
 import { buildNewsFilters, mergeUniqueNewsItems } from "./page-helpers"
@@ -32,10 +33,11 @@ function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
 
-function publicationKey(item: NewsItem): string {
+function sortKey(item: NewsItem, sort: NewsSort): string {
   // The API emits UTC timestamps with optional microseconds. Preserve those
-  // digits when comparing the publication time used by the server cursor.
-  const [seconds, fraction = ""] = item.published_at.replace(/(?:Z|\+00:00)$/, "").split(".")
+  // digits when comparing the timestamp used by the server cursor.
+  const timestamp = sort === "received" ? item.first_seen_at : item.published_at
+  const [seconds, fraction = ""] = timestamp.replace(/(?:Z|\+00:00)$/, "").split(".")
   return seconds + "." + fraction.padEnd(6, "0")
 }
 
@@ -62,15 +64,15 @@ function showPending(feed: FeedState): FeedState {
   }
 }
 
-function mergeLivePage(feed: FeedState, page: NewsResponse, queue: boolean): FeedState {
+function mergeLivePage(feed: FeedState, page: NewsResponse, queue: boolean, sort: NewsSort): FeedState {
   let items = page.items
   let nextCursor = page.next_cursor
   if (page.next_cursor && items.length) {
-    const publicationById = new Map(items.map(item => [item.id, publicationKey(item)]))
+    const timeById = new Map(items.map(item => [item.id, sortKey(item, sort)]))
     const history = feed.pendingCursor ? feed.pendingNewItems : [...feed.pendingNewItems, ...feed.items]
     const overlaps = history.some(item => {
-      const refreshedTime = publicationById.get(item.id)
-      return refreshedTime !== undefined && refreshedTime === publicationKey(item)
+      const refreshedTime = timeById.get(item.id)
+      return refreshedTime !== undefined && refreshedTime === sortKey(item, sort)
     })
     if (!overlaps) {
       // A republished article can move across a gap. Only an unchanged cursor
@@ -80,10 +82,10 @@ function mergeLivePage(feed: FeedState, page: NewsResponse, queue: boolean): Fee
         : { ...EMPTY_FEED, items, nextCursor }
     }
     const boundary = items[items.length - 1]
-    const boundaryTime = publicationKey(boundary)
+    const boundaryTime = sortKey(boundary, sort)
     const tail = history.filter(item => {
-      if (publicationById.has(item.id)) return false
-      const time = publicationKey(item)
+      if (timeById.has(item.id)) return false
+      const time = sortKey(item, sort)
       return time < boundaryTime || (time === boundaryTime && item.id < boundary.id)
     })
     if (tail.length) {
@@ -119,12 +121,21 @@ export function useNewsFeed({
   const [globalTrackedReadKeys, setGlobalTrackedReadKeys] = useState<string[]>([])
   const [totalCount, setTotalCount] = useState(0)
   const [{ items, pendingNewItems, nextCursor }, setFeed] = useState(EMPTY_FEED)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [tickerError, setTickerError] = useState<string | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
   const [runtimeReady, setRuntimeReady] = useState(false)
+  const [sort, setSort] = useState<NewsSort | null>(null)
+
+  useEffect(() => {
+    try {
+      setSort(readEnumValue<NewsSort>("newsSort", ["published", "received"]) ?? "published")
+    } catch {
+      setSort("published")
+    }
+  }, [])
 
   const pageControllerRef = useRef<{ controller: AbortController; cursor: string } | null>(null)
   const feedContainerRef = useRef<HTMLElement | null>(null)
@@ -136,11 +147,14 @@ export function useNewsFeed({
   const pendingAutoRefreshRef = useRef(false)
   const backgroundRefreshErrorLoggedRef = useRef(false)
 
-  const filters = buildNewsFilters(activeWatchlistId, {
-    tickers: ticker ? [ticker] : activeWatchlist?.tickers,
-    provider,
-    q: searchQuery,
-  }, activeWatchlist?.provider)
+  const filters = {
+    ...buildNewsFilters(activeWatchlistId, {
+      tickers: ticker ? [ticker] : activeWatchlist?.tickers,
+      provider,
+      q: searchQuery,
+    }, activeWatchlist?.provider),
+    sort: sort ?? undefined,
+  }
   // Renaming a watchlist or reordering its symbols keeps the same feed and cursor.
   const queryKey = JSON.stringify([activeWatchlistId, { ...filters, tickers: filters.tickers?.slice().sort() }])
 
@@ -304,6 +318,7 @@ export function useNewsFeed({
   }, [runtimeReady, triggerRefresh])
 
   useEffect(() => {
+    if (sort === null) return
     const sameQueryAsPrevious = lastQueryKeyRef.current === queryKey
     const refreshReason = refreshReasonRef.current
     refreshReasonRef.current = "manual"
@@ -330,6 +345,7 @@ export function useNewsFeed({
 
     if (!sameQueryAsPrevious) {
       setFeed(EMPTY_FEED)
+      if (feedEl) feedEl.scrollTop = 0
     }
 
     lastQueryKeyRef.current = queryKey
@@ -358,7 +374,7 @@ export function useNewsFeed({
         const fetchingOlderPage = pageControllerRef.current !== null
         setFeed((previous) => {
           const keepHistory = queueNewItems || fetchingOlderPage || previous.paginated || previous.pendingNewItems.length > 0
-          if (isAutoRefresh && keepHistory) return mergeLivePage(previous, data, queueNewItems)
+          if (isAutoRefresh && keepHistory) return mergeLivePage(previous, data, queueNewItems, sort)
           return { ...EMPTY_FEED, items: data.items, nextCursor: data.next_cursor }
         })
       })
@@ -381,7 +397,7 @@ export function useNewsFeed({
       })
 
     return cancelRequest
-  }, [queryKey, refreshTick, finishRefresh])
+  }, [queryKey, refreshTick, finishRefresh, sort])
 
   const loadMore = async () => {
     if (!nextCursor || loading || pageControllerRef.current) return
@@ -432,6 +448,11 @@ export function useNewsFeed({
     loadingMore,
     nextCursor,
     pendingNewItems,
+    sort: sort ?? "published",
+    changeSort: (next: NewsSort) => {
+      setSort(next)
+      persistValue("newsSort", next)
+    },
     tickerError,
     tickers,
     totalCount,
