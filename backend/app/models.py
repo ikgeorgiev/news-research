@@ -106,6 +106,29 @@ class ArticleTicker(Base):
     ticker: Mapped[Ticker] = relationship()
 
 
+class ArticlePreferred(Base):
+    """A release that names a preferred or note of one of its funds.
+
+    Derived from article text, and shown only while the article is still linked to the fund.
+    """
+
+    __tablename__ = "article_preferreds"
+    __table_args__ = (Index("ix_article_preferreds_symbol", "symbol", "article_id"),)
+
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    ticker_id: Mapped[int] = mapped_column(ForeignKey("tickers.id", ondelete="CASCADE"))
+
+
+class PreferredScan(Base):
+    """The preferred list and matching rules a fund's saved articles were last matched with."""
+
+    __tablename__ = "preferred_scans"
+
+    ticker_id: Mapped[int] = mapped_column(ForeignKey("tickers.id", ondelete="CASCADE"), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
 class RawFeedItem(Base):
     __tablename__ = "raw_feed_items"
 

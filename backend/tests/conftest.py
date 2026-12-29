@@ -44,6 +44,13 @@ def isolated_page_controls(monkeypatch):
     engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def fixed_preferreds(monkeypatch):
+    """Use a fixed copy, so that updating the real list never changes a test result."""
+    funds = Path(__file__).with_name("fixtures") / "cef_tickers.csv"
+    monkeypatch.setattr("app.preferreds.get_settings", lambda: SimpleNamespace(tickers_csv_path=str(funds)))
+
+
 @pytest.fixture
 def disposable_postgres_url():
     database_url = os.getenv("CEF_DISPOSABLE_TEST_URL")

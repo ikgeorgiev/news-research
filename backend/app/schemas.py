@@ -29,6 +29,7 @@ class NewsItem(BaseModel):
     first_seen_at: datetime
     alert_sent_at: datetime | None
     tickers: list[str]
+    preferreds: list[str] = Field(default_factory=list)
     dedupe_group: str
 
 
@@ -100,6 +101,23 @@ class TickerItem(BaseModel):
 class TickerListResponse(BaseModel):
     items: list[TickerItem]
     total: int
+
+
+class PreferredItem(BaseModel):
+    symbol: str
+    fund: str
+    kind: Literal["preferred", "convertible", "note"]
+    series: str | None
+    coupon: float | None = Field(description="Fixed annual rate in percent")
+    par: float
+    call: str | None = Field(description='First call date, "anytime", "none", or null when unknown')
+    maturity: str | None = Field(description='Maturity date, "perpetual", or null when unknown')
+    terms_as_of: date
+    article_count: int = Field(description="Saved articles that name this security")
+
+
+class PreferredListResponse(BaseModel):
+    items: list[PreferredItem]
 
 
 class IngestionRunItem(BaseModel):
@@ -322,6 +340,7 @@ class PushWatchlistScope(BaseModel):
 
 class PushAlertScopes(BaseModel):
     include_all_news: bool = True
+    include_preferreds: bool = False
     watchlists: list[PushWatchlistScope] = Field(
         default_factory=list,
         max_length=MAX_PUSH_WATCHLISTS,

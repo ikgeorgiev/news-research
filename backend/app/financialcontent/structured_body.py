@@ -16,6 +16,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.models import ArticleBody
+from app.preferred_links import link_saved_body
 from app.release_matching import release_identity
 
 MAX_ARCHIVE_BYTES = 1024 * 1024
@@ -250,6 +251,7 @@ def save_reader_document(
             db.rollback()
             raise
         if inserted_id is not None:
+            link_saved_body(db, article_id, document)
             return "archived"
 
         existing_row = db.get(ArticleBody, article_id)

@@ -44,6 +44,7 @@ from app.models import Article, ArticleEnrichment, IngestionRun, Source
 from app.monitoring import observe_article_commit
 from app.page_access import get_page_outcome, reset_page_outcome, retry_deadline
 from app.page_body_capture import capture_page_body, captured_page_body
+from app.preferred_links import link_preferreds
 from app.raw_feed_items import (
     _acquire_raw_item_locks,
     _find_existing_raw_feed_item,
@@ -341,6 +342,10 @@ def process_single_entry(
                 "title": article.title,
                 "published_at": to_utc(article.published_at).isoformat(),
             }
+        if article is not None and link_preferreds(
+            db, article, page_html=result.reader_body["html_text"] if result.reader_body else None,
+        ):
+            result.tickers_changed = True
 
         _persist_raw_feed_item(
             db,

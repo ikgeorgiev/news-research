@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.article_maintenance import upsert_article_tickers
 from app.models import Article, ArticleEnrichment, ArticleTicker, Source
 from app.pg_utils import acquire_article_dedupe_locks
+from app.preferred_links import link_preferreds
 from app.sources import PAGE_FETCH_CONFIGS, is_source_article_url
 from app.sse import notify_new_articles
 from app.ticker_context import load_ticker_context
@@ -183,9 +184,10 @@ def _finish(factory, claim, html, timings=None, page_outcome=None, *, archive_re
         upsert_article_tickers(db, article.id, additions, context.symbol_to_id,
                                existing_rows=existing, prune_missing=False)
         changed = len(additions)
-        job.status = "notify" if changed else "done"
-        job.completed_at = None if changed else now
-        job.lease_token = claim.token if changed else None
+        notify = link_preferreds(db, article, page_html=html) or bool(changed)
+        job.status = "notify" if notify else "done"
+        job.completed_at = None if notify else now
+        job.lease_token = claim.token if notify else None
         # Keep the notification leased until this worker delivers it or dies.
         job.available_at = now + timedelta(seconds=LEASE_SECONDS)
         timings["validation_ms"] = round((time.perf_counter() - validation_started) * 1000, 3)

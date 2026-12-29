@@ -6,8 +6,14 @@ from datetime import datetime, timezone
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import Article, ArticleTicker, RawFeedItem, Source, Ticker
-from app.query_utils import active_ticker_mapped_exists, contains_literal_pattern
+from app.models import Article, ArticlePreferred, ArticleTicker, RawFeedItem, Source, Ticker
+from app.preferreds import get_preferreds
+from app.query_utils import (
+    active_preferred_links,
+    active_ticker_mapped_exists,
+    article_names_preferred,
+    contains_literal_pattern,
+)
 from app.sources import GNW_ORIGIN, MARKETMINUTE_NAME
 from app.utils import NewsSort, to_utc
 
@@ -169,6 +175,39 @@ def provider_filter_condition(provider_name: str, *, registered: bool):
     )
 
 
+def _symbol_condition(symbols: list[str]):
+    """Articles of any of these funds, or that name any of these preferreds."""
+    listed = get_preferreds().by_symbol
+    preferreds = [symbol for symbol in symbols if symbol in listed]
+    funds = [symbol for symbol in symbols if symbol not in listed]
+    if not preferreds:
+        return (
+            select(1)
+            .select_from(ArticleTicker)
+            .join(Ticker, Ticker.id == ArticleTicker.ticker_id)
+            .where(
+                and_(
+                    ArticleTicker.article_id == Article.id,
+                    Ticker.symbol.in_(funds),
+                    Ticker.active.is_(True),
+                )
+            )
+            .correlate(Article)
+            .exists()
+        )
+    if not funds:
+        return article_names_preferred(preferreds)
+    # PostgreSQL can join against one list of ids. It has to test two EXISTS row by row.
+    return Article.id.in_(
+        select(ArticleTicker.article_id)
+        .join(Ticker, Ticker.id == ArticleTicker.ticker_id)
+        .where(Ticker.symbol.in_(funds), Ticker.active.is_(True))
+        .union_all(
+            active_preferred_links(select(ArticlePreferred.article_id)).where(ArticlePreferred.symbol.in_(preferreds))
+        )
+    )
+
+
 def build_article_query(
     db: Session,
     *,
@@ -179,6 +218,7 @@ def build_article_query(
     q: str | None = None,
     include_unmapped: bool = False,
     include_unmapped_from_provider: str | None = None,
+    preferreds: bool = False,
     from_: datetime | None = None,
     to: datetime | None = None,
 ):
@@ -188,22 +228,11 @@ def build_article_query(
 
     mapped_exists = active_ticker_mapped_exists()
 
+    if preferreds:
+        query = query.where(article_names_preferred())
+
     if ticker_symbols:
-        ticker_match_exists = (
-            select(1)
-            .select_from(ArticleTicker)
-            .join(Ticker, Ticker.id == ArticleTicker.ticker_id)
-            .where(
-                and_(
-                    ArticleTicker.article_id == Article.id,
-                    Ticker.symbol.in_(ticker_symbols),
-                    Ticker.active.is_(True),
-                )
-            )
-            .correlate(Article)
-            .exists()
-        )
-        query = query.where(ticker_match_exists)
+        query = query.where(_symbol_condition(ticker_symbols))
     elif ticker_filter_supplied:
         query = query.where(mapped_exists)
     elif include_unmapped:
@@ -264,7 +293,10 @@ def build_article_query(
                 .correlate(Article)
                 .exists()
             )
-            query = query.where(or_(title_match, ticker_q_match))
+            matches = [title_match, ticker_q_match]
+            if named := [symbol for symbol in get_preferreds().by_symbol if q_text.upper() in symbol]:
+                matches.append(article_names_preferred(named))
+            query = query.where(or_(*matches))
 
     if from_:
         query = query.where(article_sort_timestamp() >= to_utc(from_))
