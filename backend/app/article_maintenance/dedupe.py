@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.constants import TITLE_DEDUP_WINDOW_HOURS
 from app.models import Article, ArticleBody, ArticleEnrichment, ArticleTicker, PushReceipt, RawFeedItem, Source
+from app.preferred_links import merge_preferred_links
 from app.reader_archive import load_reader_archive
 from app.release_matching import article_wire_identities, release_identity
 from app.ticker_extraction import canonical_businesswire_article_url, is_businesswire_article_url
@@ -99,6 +100,7 @@ def _merge_duplicates_into_winner(
 
     _merge_coverage(db, winner, duplicate_ids)
     _merge_receipts(db, winner.id, duplicate_ids)
+    merge_preferred_links(db, winner.id, duplicate_ids)
 
     for duplicate in duplicates:
         duplicate_summary = duplicate.summary or ""

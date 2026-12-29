@@ -1,0 +1,46 @@
+symbol,fund,kind,series,coupon,par,call_date,maturity_date,terms_as_of,security_name
+ACP-A,ACP,preferred,A,5.25,25,2026-06-30,perpetual,2026-09-02,abrdn Income Credit Strategies Fund 5.250% Series A Perpetual Preferred Stock
+BCV-A,BCV,preferred,A,5.375,25,2021-08-09,perpetual,2026-09-02,Bancroft Fund Limited 5.375% Series A Cumulative Preferred Shares
+CCID,CCIF,preferred,D,7.375,25,2026-10-30,2028-10-30,2026-09-02,Carlyle Credit Income Fund 7.375% Series D Term Preferred Shares due 2028
+ELLA,EARN,note,,8.5,25,2028-03-30,2031-03-30,2026-09-02,Ellington Credit Company 8.50% Notes due 2031
+ECC-D,ECC,preferred,D,6.75,25,2026-11-29,perpetual,2026-09-02,Eagle Point Credit Company 6.75% Series D Preferred Stock
+ECCC,ECC,preferred,C,6.5,25,2024-06-16,2031-06-30,2026-09-02,Eagle Point Credit Company 6.50% Series C Term Preferred Stock due 2031
+ECCU,ECC,note,,7.75,25,2027-06-30,2030-06-30,2026-09-02,Eagle Point Credit Company 7.75% Notes due 2030
+ECCV,ECC,note,,5.375,25,2025-01-31,2029-01-31,2026-09-02,Eagle Point Credit Company 5.375% Notes due 2029
+ECF-A,ECF,preferred,A,5.25,25,2022-09-18,perpetual,2026-09-02,Ellsworth Growth and Income Fund Ltd. 5.25% Series A Cumulative Preferred Shares (Liquidation Preference $25.00 per share)
+EICA,EIC,preferred,A,5,25,2023-10-31,2026-10-30,2026-09-02,Eagle Point Income Company 5.00% Series A Term Preferred Shares due 2026
+GAB-G,GAB,preferred,G,5,25,2017-08-01,perpetual,2026-09-02,"Gabelli Equity Trust, Inc. (The) Series G Cumulative Preferred Stock"
+GAB-H,GAB,preferred,H,5,25,2017-09-28,perpetual,2026-09-02,"Gabelli Equity Trust, Inc. (The) Pfd Ser H"
+GAB-K,GAB,preferred,K,5,25,2024-12-16,perpetual,2026-09-02,"Gabelli Equity Trust, Inc. (The) 5.00% Series K Cumulative Preferred Stock"
+GAM-B,GAM,preferred,,5.95,25,2008-09-24,perpetual,2026-09-02,"General American Investors Company, Inc. Cumulative Preferred Stock"
+GDV-H,GDV,preferred,H,5.375,25,2024-06-07,perpetual,2026-09-02,The Gabelli Dividend & Income Trust 5.375% Series H Cumulative Preferred Shares
+GDV-K,GDV,preferred,K,4.25,25,2026-10-07,perpetual,2026-09-02,The Gabelli Dividend & Income Trust 4.250% Series K Cumulative Preferred Shares
+GGN-B,GGN,preferred,B,5,25,2018-05-07,perpetual,2026-09-02,"GAMCO Global Gold, Natural Reources & Income Trust 5.00% Series B Cumulative 25.00 Liquidation Preference"
+GGT-E,GGT,preferred,E,5.125,25,2022-09-26,perpetual,2026-09-02,Gabelli Multi-Media Trust Inc. (The) 5.125% Series E Cumulative Preferred Stock
+GGT-G,GGT,preferred,G,5.125,25,2024-12-20,perpetual,2026-09-02,Gabelli Multi-Media Trust Inc. (The) 5.125% Series G Cumulative Preferred Shares
+GLU-A,GLU,preferred,A,3.8,50,2018-06-19,perpetual,2026-09-02,The Gabelli Global Utility and Income Trust Series A Cumulative Puttable and Callable Preferred Shares
+GLU-B,GLU,preferred,B,5.2,50,2024-12-26,perpetual,2026-09-02,The Gabelli Global Utility and Income Trust Series B Cumulative Puttable and Callable Preferred Shares
+GNT-A,GNT,preferred,A,5.2,25,2022-10-26,perpetual,2026-09-02,"GAMCO Natural Resources, Gold & Income Tust 5.20% Series A Cumulative Preferred Shares (Liquidation Preference $25.00 per share)"
+GUT-C,GUT,preferred,C,5.375,25,2021-05-31,perpetual,2026-09-02,Gabelli Utility Trust (The) 5.375% Series C Cumulative Preferred Shares
+HFRO-A,HFRO,preferred,A,5.375,25,2024-09-30,perpetual,2026-09-02,Highland Opportunities and Income Fund 5.375% Series A Cumulative Preferred Shares
+HFRO-B,HFRO,preferred,B,5.375,25,anytime,perpetual,2026-09-02,Highland Opportunities and Income Fund 5.375% Series B Cumulative Preferred Shares
+NCV-A,NCV,preferred,A,5.625,25,2023-09-20,perpetual,2026-09-02,Virtus Convertible & Income Fund 5.625% Series A Cumulative Preferred Shares
+NCZ-A,NCZ,preferred,A,5.5,25,2023-09-11,perpetual,2026-09-02,Virtus Convertible & Income Fund II 5.50% Series A Cumulative Preferred Shares
+OCCIM,OCCI,preferred,F,7.875,25,2026-10-31,2029-10-31,2026-09-02,"OFS Credit Company, Inc. - 7.875% Series F Term Preferred Stock"
+OCCIN,OCCI,preferred,E,5.25,25,2023-12-31,2026-12-31,2026-09-02,"OFS Credit Company, Inc. - 5.25% Series E Term Preferred Stock Due 2026"
+OPP-A,OPP,preferred,A,4.375,25,2025-11-15,perpetual,2026-09-02,"RiverNorth/DoubleLine Strategic Opportunity Fund, Inc. 4.375% Series A Cumulative Preferred Stock"
+OPP-B,OPP,preferred,B,4.75,25,2027-02-15,perpetual,2026-09-02,"RiverNorth/DoubleLine Strategic Opportunity Fund, Inc. 4.75% Series B Cumulative Preferred Stock"
+OPP-C,OPP,preferred,C,6,10,none,2027-12-01,2026-09-02,"RiverNorth/DoubleLine Strategic Opportunity Fund, Inc. 6.00% Series C Term Preferred Stock (Liquidation Preference $10.00 per share)"
+OXLCG,OXLC,note,,7.95,25,2030-02-28,2032-02-29,2026-09-02,Oxford Lane Capital Corp. - 7.95% Notes due 2032
+OXLCI,OXLC,note,,8.75,25,2028-06-30,2030-06-30,2026-09-02,Oxford Lane Capital Corp. - 8.75% Notes due 2030
+OXLCL,OXLC,note,,6.75,25,2024-03-16,2031-03-31,2026-09-02,Oxford Lane Capital Corp. - 6.75% Notes due 2031
+OXLCM,OXLC,preferred,2031,8.25,25,2028-03-20,2031-03-20,2026-09-02,"Oxford Lane Capital Corp. - Preferred Stock Shares, 8.25% Series 2031"
+OXLCN,OXLC,preferred,2029,7.125,25,2024-06-30,2029-06-30,2026-09-02,Oxford Lane Capital Corp. - 7.125% Series 2029 Term Preferred Stock
+OXLCO,OXLC,preferred,2029,6,25,2024-08-31,2029-08-31,2026-09-02,"Oxford Lane Capital Corp. - Preferred Stock Shares, 6.00% Series 2029"
+OXLCZ,OXLC,note,,5,25,2024-01-31,2027-01-31,2026-09-02,Oxford Lane Capital Corp. - 5.00% Notes due 2027
+PDPA,PDCC,preferred,A,8,25,2026-12-31,2029-12-31,2026-09-02,Pearl Diver Credit Company Inc. 8.00% Series A Preferred Stock Due 2029
+RIV-A,RIV,preferred,A,6,25,2027-05-15,perpetual,2026-09-02,"RiverNorth Opportunities Fund, Inc. 6.00% Series A Perpetual Preferred Stock"
+SPE-C,SPE,convertible,C,2.75,25,2024-01-21,2027-01-21,2026-09-02,"Special Opportunities Fund Inc. 2.75% Convertible Preferred Stock, Series C"
+SPMA,SPMC,preferred,A,8,25,2026-11-30,2029-11-30,2026-09-02,"Sound Point Meridian Capital, Inc. 8.00% Series A Preferred Shares Due 2029"
+SPME,SPMC,preferred,B,7.875,25,2027-07-31,2030-07-31,2026-09-02,"Sound Point Meridian Capital, Inc. 7.875% Series B Preferred Shares due 2030"
+TY-,TY,preferred,,5,50,anytime,perpetual,2026-09-02,Tri Continental Corporation Preferred Stock

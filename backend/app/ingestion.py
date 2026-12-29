@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.article_maintenance import (
+    refresh_preferred_links,
     remap_source_articles,
     revalidate_stale_article_tickers,
 )
@@ -30,6 +31,7 @@ from app.sources import (
     build_source_feeds,
     seed_sources,
 )
+from app.sse import notify_new_articles
 from app.ticker_context import TickerContext, load_ticker_context
 
 logger = logging.getLogger(__name__)
@@ -182,6 +184,17 @@ def run_post_ingestion_remaps(db: Session, settings: Settings, *, ticker_sync: T
             timeout_seconds=settings.request_timeout_seconds,
             globenewswire_source_page_timeout_seconds=settings.globenewswire_source_page_timeout_seconds,
         )
+
+
+def run_preferred_refresh(db: Session, should_stop: Callable[[], bool] = lambda: False) -> None:
+    try:
+        changed = refresh_preferred_links(db, should_stop)
+        if changed:
+            logger.info("Matched preferreds again in %s saved articles", changed)
+            notify_new_articles(db, 0)
+    except Exception:  # fault-isolation: broad catch intentional
+        logger.exception("Preferred refresh failed, continuing maintenance")
+        db.rollback()
 
 
 def run_stale_revalidation(db: Session, settings: Settings) -> None:

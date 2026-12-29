@@ -14,6 +14,7 @@ Local-first news and press-release aggregation platform for closed-end funds (CE
 
 - Continuous independent-source RSS ingestion with conditional GETs, failure backoff, and daily poll compaction
 - Tiered CEF ticker extraction with confidence scoring, sponsor/fund keyword validation, table-row extraction, and post-commit full-page coverage checks
+- Preferreds and notes issued by the covered funds: each release shows the exact series it names, with filters, watchlists and alerts per series
 - URL + title-window deduplication and admin maintenance workflows (remap, revalidate, false-positive purge, dedupe)
 - Immutable reader body archives stored in PostgreSQL (`article_bodies`) and served via `GET /api/v1/news/{id}/body` for the in-app article reader
 - Real-time SSE updates via PostgreSQL `LISTEN/NOTIFY` (with adaptive polling fallback) and Web Push (VAPID) notifications
@@ -28,13 +29,22 @@ Open **Sources** to check live polling and historical article coverage. A **held
 
 Choose **Excerpt** to read the saved summary. When another source is available, both the expanded row and the reader show a link to it alongside the original release. External links open in a new tab and need an internet connection.
 
-Existing installations should run `python migrate.py` from `backend/` before starting the new backend. The development launcher already does this. Migration `20261228_0010` adds per-browser push receipts. The first dispatch imports previous alert positions without replaying the historical feed. See [delivery details and limitations](docs/architecture.md#real-time-delivery--push-notifications).
+### Preferreds and notes
+
+Type a symbol, fund name, rate or maturity year in the symbol field. `GAB-K`, `gab pr k`, `GAB.PRK` and `5% series k` all find the same preferred. A fund that issued preferreds or notes shows them above its news. Select one to see its terms and the date of those terms. A dimmed symbol has matured or has no releases yet.
+
+**Preferreds** in the sidebar lists every release that names one, with its own unread count and alerts. Watchlists can mix funds and series. Select a symbol under a headline to filter by it, and again to show everything.
+
+### Updating
+
+Existing installations should run `python migrate.py` from `backend/` before starting the new backend. The development launcher already does this. Migration `20261228_0010` adds per-browser push receipts. The first dispatch imports previous alert positions without replaying the historical feed. Migration `20261229_0011` adds the tables that link releases to preferreds. Saved releases are matched soon after the backend starts, without sending alerts. See [delivery details and limitations](docs/architecture.md#real-time-delivery--push-notifications).
 
 ## Project Layout
 
 - `backend/` — FastAPI service, ingestion engine, Alembic migrations, CLI helpers (`backend/scripts/`), and tests
 - `frontend/` — Next.js UI, hooks, and Vitest suite
 - `data/cef_tickers.csv` — CEF ticker universe (367 funds)
+- `data/fund_preferreds.csv` — preferreds and notes issued by those funds (45 issues of 26 funds)
 - `monitoring/` — Prometheus config/alerts and provisioned Grafana dashboard
 - `docs/architecture.md` — detailed ingestion, enrichment, reader archive, discovery worker, and monitoring notes
 
@@ -88,7 +98,7 @@ docker compose up --build
 ```
 
 - Published Compose ports bind to `127.0.0.1` by default (`POSTGRES_PORT=5433`, `BACKEND_PORT=8001`, `FRONTEND_PORT=3005`).
-- The backend mounts `./data:/app/data` for `cef_tickers.csv` and optional SQLite discovery state. Archived reader bodies live in PostgreSQL (`article_bodies`), and the frontend container has no filesystem mount.
+- The backend mounts `./data:/app/data` for `cef_tickers.csv`, `fund_preferreds.csv` and optional SQLite discovery state. Archived reader bodies live in PostgreSQL (`article_bodies`), and the frontend container has no filesystem mount.
 - Before exposing beyond localhost, replace placeholder values in `.env` (`POSTGRES_PASSWORD`, `GRAFANA_PASSWORD`, `ADMIN_API_KEY`). If running behind a reverse proxy, set `BEHIND_PROXY=true` and `TRUSTED_PROXY_IPS`.
 
 ## Monitoring (Prometheus + Grafana)
@@ -109,7 +119,8 @@ docker compose --profile monitoring up -d --no-deps prometheus grafana
 - `GET /health` — database, scheduler, and listing worker status
 - `GET /api/v1/sources/status` — active sources, polling problems and counts of held article checks
 - `GET /api/v1/tickers` — list active tickers (`?q=` prefix search)
-- `GET /api/v1/news` — cursor-paginated articles (`sort=published` or `sort=received`, `ticker`, `provider`, `source`, `q`, `from`, `to`, `include_unmapped`, `include_unmapped_from_provider`)
+- `GET /api/v1/preferreds` — preferreds and notes of active funds, with terms, their date and the number of releases naming each
+- `GET /api/v1/news` — cursor-paginated articles (`sort=published` or `sort=received`, `ticker` for funds and preferreds, `preferreds=true` for releases naming any preferred, `provider`, `source`, `q`, `from`, `to`, `include_unmapped`, `include_unmapped_from_provider`)
 - `GET /api/v1/news/ids` — the same filters and order, returning article IDs and read keys (`limit`, `cursor`)
 - `GET /api/v1/news/{id}` — single article detail
 - `GET /api/v1/news/{id}/body` — validated database-archived reader body (never fetches upstream)
@@ -135,6 +146,16 @@ Generate VAPID keys with `python -m app.vapid_keygen` (from `backend/`) and set 
 ## Ticker Universe
 
 Edit `data/cef_tickers.csv` (`ticker,fund_name,sponsor,active,validation_keywords`). `validation_keywords` is optional and overrides auto-generated sponsor/fund keywords when provided (comma-separated). After editing while running, call `POST /api/v1/admin/tickers/reload`.
+
+## Fund Preferreds
+
+`data/fund_preferreds.csv` comes from the pref-project list. An empty field means the value is unknown. With pref-project running, update the file from `backend/`:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\sync_fund_preferreds.py
+```
+
+Add `--files <folder>` to read the saved files of a pref-project folder instead. The command prints what was added, removed or changed. It leaves the file alone when the source is incomplete. A running backend picks up the new file and matches saved releases again within about a minute.
 
 ## Running Tests
 

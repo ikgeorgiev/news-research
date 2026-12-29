@@ -7,7 +7,17 @@ from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Article, ArticleBody, ArticleEnrichment, ArticleTicker, PushReceipt, RawFeedItem, Source
+from app.models import (
+    Article,
+    ArticleBody,
+    ArticleEnrichment,
+    ArticlePreferred,
+    ArticleTicker,
+    PushReceipt,
+    RawFeedItem,
+    Source,
+)
+from app.preferred_links import relink_from_saved_text
 from app.release_matching import businesswire_original_url, release_identity
 from app.sources import (
     PAGE_FETCH_CONFIGS,
@@ -350,7 +360,7 @@ def _apply_revalidation(
                     changed = True
 
         if not dry_run:
-            _upsert_article_tickers(
+            if _upsert_article_tickers(
                 db,
                 article.id,
                 verified_hits,
@@ -358,7 +368,8 @@ def _apply_revalidation(
                 existing_rows=existing_rows,
                 prune_missing=prune_verified_hits,
                 force_update=force_update,
-            )
+            ):
+                relink_from_saved_text(db, article)
             if stamp_retained_version:
                 retained_ticker_ids = {
                     ticker_id
@@ -394,7 +405,7 @@ def _apply_revalidation(
         db.execute(delete(ArticleTicker).where(ArticleTicker.article_id == article.id))
         if db.get_bind().dialect.name == "sqlite":
             # SQLite may have FK enforcement off and reuse a deleted integer ID.
-            for model in (PushReceipt, ArticleBody, ArticleEnrichment):
+            for model in (PushReceipt, ArticleBody, ArticleEnrichment, ArticlePreferred):
                 db.execute(delete(model).where(model.article_id == article.id))
         db.execute(delete(Article).where(Article.id == article.id))
     else:

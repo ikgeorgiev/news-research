@@ -21,8 +21,9 @@ from app.article_filters import (
 )
 from app.database import get_db
 from app.deps import require_admin_api_key
-from app.models import Article, ArticleBody, ArticleEnrichment, ArticleTicker, Ticker
-from app.query_utils import iter_chunks, prefix_literal_pattern
+from app.models import Article, ArticleBody, ArticleEnrichment, ArticlePreferred, ArticleTicker, Ticker
+from app.preferreds import get_preferreds
+from app.query_utils import active_preferred_links, iter_chunks, prefix_literal_pattern
 from app.reader_archive import ReaderArchiveInvalidError, load_reader_archive
 from app.reader_links import release_links
 from app.schemas import (
@@ -32,6 +33,8 @@ from app.schemas import (
     NewsIdsResponse,
     NewsItem,
     NewsListResponse,
+    PreferredItem,
+    PreferredListResponse,
     TickerItem,
     TickerListResponse,
 )
@@ -48,6 +51,10 @@ UnmappedProvider = Annotated[
     Query(description="Include unmapped articles from this provider and active-ticker-mapped articles from all providers"),
 ]
 FromTimestamp = Annotated[datetime | None, Query(alias="from")]
+SymbolFilter = Annotated[
+    str | None, Query(description="Fund, preferred or note symbols, separated by commas. Any may match"),
+]
+OnlyPreferreds = Annotated[bool, Query(description="Only articles that name a listed preferred or note of their funds")]
 
 
 def _coalesce_row_timestamp(*values: datetime | None) -> datetime:
@@ -113,6 +120,7 @@ def _build_news_page_subquery(
     q: str | None = None,
     include_unmapped: bool = False,
     include_unmapped_from_provider: str | None = None,
+    preferreds: bool = False,
     from_: datetime | None = None,
     to: datetime | None = None,
     sort: NewsSort = "published",
@@ -128,6 +136,7 @@ def _build_news_page_subquery(
         q=q,
         include_unmapped=include_unmapped,
         include_unmapped_from_provider=include_unmapped_from_provider,
+        preferreds=preferreds,
         from_=from_,
         to=to,
     )
@@ -169,7 +178,21 @@ def _serialize_news_item(row: object, links=None) -> NewsItem:
         first_seen_at=_first_seen_at_for_response(row),
         alert_sent_at=to_utc(row.alert_sent_at) if row.alert_sent_at is not None else None,
         tickers=_parse_aggregated_symbols(row.tickers),
+        preferreds=_parse_aggregated_symbols(row.preferreds),
         dedupe_group=row.dedupe_group,
+    )
+
+
+def _symbols_by_article(db: Session, symbol_rows, name: str):
+    dialect_name = db.get_bind().dialect.name if db.get_bind() is not None else ""
+    if dialect_name == "postgresql":
+        symbols = func.array_agg(aggregate_order_by(symbol_rows.c.symbol, symbol_rows.c.symbol.asc()))
+    else:
+        symbols = func.group_concat(symbol_rows.c.symbol, ",")
+    return (
+        select(symbol_rows.c.article_id, symbols.label("symbols"))
+        .group_by(symbol_rows.c.article_id)
+        .subquery(name)
     )
 
 
@@ -187,25 +210,23 @@ def _build_ticker_agg_subquery(db: Session, news_page):
         .order_by(news_page.c.id.asc(), Ticker.symbol.asc())
         .subquery("ticker_rows")
     )
-    dialect_name = db.get_bind().dialect.name if db.get_bind() is not None else ""
-    if dialect_name == "postgresql":
-        ticker_agg = func.array_agg(
-            aggregate_order_by(ticker_rows.c.symbol, ticker_rows.c.symbol.asc())
-        ).label("tickers")
-    else:
-        ticker_agg = func.group_concat(ticker_rows.c.symbol, ",").label("tickers")
-    return (
-        select(
-            ticker_rows.c.article_id,
-            ticker_agg,
+    return _symbols_by_article(db, ticker_rows, "ticker_agg")
+
+
+def _build_preferred_agg_subquery(db: Session, news_page):
+    preferred_rows = (
+        active_preferred_links(
+            select(ArticlePreferred.article_id.label("article_id"), ArticlePreferred.symbol.label("symbol"))
         )
-        .group_by(ticker_rows.c.article_id)
-        .subquery("ticker_agg")
+        .join(news_page, news_page.c.id == ArticlePreferred.article_id)
+        .subquery("preferred_rows")
     )
+    return _symbols_by_article(db, preferred_rows, "preferred_agg")
 
 
 def _build_enriched_news_select(db: Session, news_page):
     ticker_agg = _build_ticker_agg_subquery(db, news_page)
+    preferred_agg = _build_preferred_agg_subquery(db, news_page)
     return (
         select(
             news_page.c.id,
@@ -226,13 +247,15 @@ def _build_enriched_news_select(db: Session, news_page):
                 canonical_url_col=news_page.c.url,
                 fallback_provider_name_col=news_page.c.provider_name,
             ).label("provider"),
-            ticker_agg.c.tickers.label("tickers"),
+            ticker_agg.c.symbols.label("tickers"),
+            preferred_agg.c.symbols.label("preferreds"),
             case(
                 (ArticleBody.article_id.is_not(None), "archived"),
                 (ArticleEnrichment.status.in_(("held", "expired")), ArticleEnrichment.status),
             ).label("reader_status"),
         )
         .select_from(news_page.outerjoin(ticker_agg, ticker_agg.c.article_id == news_page.c.id))
+        .outerjoin(preferred_agg, preferred_agg.c.article_id == news_page.c.id)
         .outerjoin(ArticleBody, ArticleBody.article_id == news_page.c.id)
         .outerjoin(ArticleEnrichment, ArticleEnrichment.article_id == news_page.c.id)
         .order_by(news_page.c.sort_ts.desc(), news_page.c.id.desc())
@@ -299,14 +322,42 @@ def list_tickers(
     )
 
 
+@news_router.get("/preferreds", response_model=PreferredListResponse)
+def list_preferreds(db: Session = Depends(get_db)):
+    """The preferreds and notes of followed funds, ordered by fund."""
+    counts = dict(
+        db.execute(
+            active_preferred_links(select(ArticlePreferred.symbol, func.count())).group_by(ArticlePreferred.symbol)
+        ).all()
+    )
+    return PreferredListResponse(
+        items=[
+            PreferredItem(
+                symbol=issue.symbol,
+                fund=issue.fund,
+                kind=issue.kind,
+                series=issue.series,
+                coupon=issue.coupon,
+                par=issue.par,
+                call=issue.call,
+                maturity=issue.maturity,
+                terms_as_of=issue.terms_as_of,
+                article_count=counts.get(issue.symbol, 0),
+            )
+            for issue in get_preferreds().issues
+        ]
+    )
+
+
 @news_router.get("/news/ids", response_model=NewsIdsResponse)
 def list_news_ids(
-    ticker: str | None = None,
+    ticker: SymbolFilter = None,
     source: str | None = None,
     provider: str | None = None,
     q: str | None = None,
     include_unmapped: IncludeUnmapped = False,
     include_unmapped_from_provider: UnmappedProvider = None,
+    preferreds: OnlyPreferreds = False,
     from_: FromTimestamp = None,
     to: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_NEWS_IDS_PAGE_SIZE)] = MAX_NEWS_IDS_PAGE_SIZE,
@@ -322,6 +373,7 @@ def list_news_ids(
         q=q,
         include_unmapped=include_unmapped,
         include_unmapped_from_provider=include_unmapped_from_provider,
+        preferreds=preferreds,
         from_=from_,
         to=to,
     )
@@ -350,12 +402,13 @@ def list_news_ids(
 
 @news_router.get("/news", response_model=NewsListResponse)
 def list_news(
-    ticker: str | None = None,
+    ticker: SymbolFilter = None,
     source: str | None = None,
     provider: str | None = None,
     q: str | None = None,
     include_unmapped: IncludeUnmapped = False,
     include_unmapped_from_provider: UnmappedProvider = None,
+    preferreds: OnlyPreferreds = False,
     from_: FromTimestamp = None,
     to: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -372,6 +425,7 @@ def list_news(
         q=q,
         include_unmapped=include_unmapped,
         include_unmapped_from_provider=include_unmapped_from_provider,
+        preferreds=preferreds,
         from_=from_,
         to=to,
         cursor=cursor,

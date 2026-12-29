@@ -6,7 +6,10 @@ import { buildApiUrl } from "@/lib/api-base"
 import { ArticleBody, parseArticleBody } from "@/lib/article-body"
 import { articleLink, itemWireLink, readerLinks, stoppedCheck } from "@/lib/article-link"
 import { readableParagraphs, readableTable, readingMinutes } from "@/lib/article-layout"
+import { issueName } from "@/lib/preferreds"
 import { NewsItem } from "@/lib/types"
+
+import { groupSymbols, IssueIndex } from "./symbol-pills"
 
 function publicationTime(iso: string) {
   const date = new Date(iso)
@@ -46,9 +49,14 @@ function ArticleBodyContent({ document }: { document: ArticleBody }) {
   })}</>
 }
 
-type Props = { item: NewsItem; onClose: () => void; openArticle: (item: NewsItem, event: MouseEvent) => void }
+type Props = {
+  issues?: IssueIndex
+  item: NewsItem
+  onClose: () => void
+  openArticle: (item: NewsItem, event: MouseEvent) => void
+}
 
-export function ArticleReader({ item, onClose, openArticle }: Props) {
+export function ArticleReader({ issues, item, onClose, openArticle }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
@@ -157,7 +165,10 @@ export function ArticleReader({ item, onClose, openArticle }: Props) {
                 {link?.original && item.provider !== publisher && <span>Received via {item.provider}</span>}
               </div>
               <div className="reader-source-row">
-                <div className="reader-tickers">{item.tickers.map(ticker => <span key={ticker}>{ticker}</span>)}</div>
+                <div className="reader-tickers">{groupSymbols(item, issues).flat().map(symbol => {
+                  const issue = issues?.get(symbol)
+                  return <span key={symbol} data-issue={issue && true}>{symbol}{issue && <small>{issueName(issue)}</small>}</span>
+                })}</div>
                 <div className="reader-links">
                   {links.map(source => (
                     <a className="reader-publisher-link" key={source.url} href={source.url}

@@ -37,10 +37,12 @@ def test_postgres_migration_schema_is_visible(postgres_engine):
         "alembic_version",
         "article_tickers",
         "article_enrichment",
+        "article_preferreds",
         "articles",
         "feed_poll_state",
         "ingestion_poll_daily",
         "ingestion_runs",
+        "preferred_scans",
         "push_receipts",
         "push_subscriptions",
         "raw_feed_items",
@@ -136,3 +138,51 @@ def test_postgres_raw_feed_item_upsert_uses_psycopg_conflict_handling(postgres_e
         assert row.feed_url == second_feed_url
         assert row.raw_guid == "guid-1"
         assert row.raw_payload_json["_alt_feed_urls"] == [first_feed_url]
+
+
+def test_postgres_links_filters_and_labels_preferreds(disposable_postgres_engine):
+    from datetime import datetime, timezone
+
+    from app.article_maintenance import refresh_preferred_links
+    from app.models import ArticlePreferred, ArticleTicker
+    from app.preferred_links import link_preferreds
+    from app.routes.news import list_news, list_news_ids, list_preferreds
+    from tests.helpers import seed_article, seed_ticker
+
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    with Session(disposable_postgres_engine, autoflush=False) as db:
+        funds = {symbol: seed_ticker(db, symbol=symbol) for symbol in ("GAB", "UTF")}
+        named, plain, other = (
+            seed_article(db, slug=slug, summary=summary, published_at=now)
+            for slug, summary in (("named", "Series K Preferred and Series H Preferred"), ("plain", ""), ("other", ""))
+        )
+        db.add_all(
+            ArticleTicker(article_id=article.id, ticker_id=funds[symbol].id)
+            for article, symbol in ((named, "GAB"), (named, "UTF"), (plain, "GAB"), (other, "UTF"))
+        )
+        db.commit()
+        assert link_preferreds(db, named)
+        assert not link_preferreds(db, named)
+        db.commit()
+
+        def ids(**filters) -> set[int]:
+            found = {item.id for item in list_news(db=db, **filters).items}
+            assert found == set(list_news_ids(db=db, **filters).ids)
+            return found
+
+        assert ids(ticker="GAB-K") == ids(preferreds=True) == ids(q="gab-k") == {named.id}
+        assert ids(ticker="GAB-K,UTF") == {named.id, other.id}
+        assert ids(ticker="GAB") == {named.id, plain.id}
+        labelled = next(item for item in list_news(db=db).items if item.id == named.id)
+        assert (labelled.tickers, labelled.preferreds) == (["GAB", "UTF"], ["GAB-H", "GAB-K"])
+        assert {item.symbol for item in list_preferreds(db=db).items if item.article_count} == {"GAB-H", "GAB-K"}
+
+        db.query(ArticlePreferred).delete()
+        db.commit()
+        assert refresh_preferred_links(db) == 1
+        assert refresh_preferred_links(db) == 0
+        assert ids(ticker="GAB-H") == {named.id}
+
+        db.delete(named)
+        db.commit()
+        assert db.scalars(select(ArticlePreferred)).all() == []

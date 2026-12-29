@@ -17,6 +17,7 @@ import {
 } from "@/lib/watchlist-limits"
 
 const ALERT_INCLUDE_ALL_STORAGE_KEY = "alertIncludeAllNews"
+const ALERT_INCLUDE_PREFERREDS_STORAGE_KEY = "alertIncludePreferreds"
 const ALERT_WATCHLIST_IDS_STORAGE_KEY = "alertWatchlistIds"
 
 function isAbortError(error: unknown): boolean {
@@ -54,6 +55,7 @@ export function usePushSubscription({
   const [pushScopeSelectionError, setPushScopeSelectionError] = useState<string | null>(null)
   const [pushScopeSyncError, setPushScopeSyncError] = useState<string | null>(null)
   const [alertIncludeAllNews, setAlertIncludeAllNews] = useState(true)
+  const [alertIncludePreferreds, setAlertIncludePreferreds] = useState(false)
   const [alertWatchlistIds, setAlertWatchlistIds] = useState<Set<string>>(new Set())
   const pushStatusErrorLoggedRef = useRef(false)
   const pushStatusRefreshPromiseRef = useRef<Promise<void> | null>(null)
@@ -73,6 +75,7 @@ export function usePushSubscription({
   const activePushScopeNames = useMemo(() => {
     const names: string[] = []
     if (alertIncludeAllNews) names.push("All News")
+    if (alertIncludePreferreds) names.push("Preferreds")
     if (alertWatchlistIds.size > 0) {
       for (const watchlist of customWatchlists) {
         if (alertWatchlistIds.has(watchlist.id)) {
@@ -81,7 +84,7 @@ export function usePushSubscription({
       }
     }
     return names
-  }, [alertIncludeAllNews, alertWatchlistIds, customWatchlists])
+  }, [alertIncludeAllNews, alertIncludePreferreds, alertWatchlistIds, customWatchlists])
 
   const activePushScopeCount = activePushScopeNames.length
 
@@ -120,12 +123,13 @@ export function usePushSubscription({
     return {
       scopes: {
         include_all_news: alertIncludeAllNews,
+        include_preferreds: alertIncludePreferreds,
         watchlists,
       } satisfies PushAlertScopes,
       selectionError,
       validSelectedIds,
     }
-  }, [alertIncludeAllNews, alertWatchlistKey, customWatchlists])
+  }, [alertIncludeAllNews, alertIncludePreferreds, alertWatchlistKey, customWatchlists])
   const pushScopes = preparedPushScopes.scopes
   const latestPushScopesRef = useRef(pushScopes)
   latestPushScopesRef.current = pushScopes
@@ -204,6 +208,7 @@ export function usePushSubscription({
       if (storedAlertIncludeAll !== null) {
         setAlertIncludeAllNews(storedAlertIncludeAll)
       }
+      setAlertIncludePreferreds(readBooleanValue(ALERT_INCLUDE_PREFERREDS_STORAGE_KEY) ?? false)
 
       const storedAlertWatchlistIds = readJson(
         ALERT_WATCHLIST_IDS_STORAGE_KEY,
@@ -259,7 +264,8 @@ export function usePushSubscription({
   useEffect(() => {
     if (!mounted) return
     persistValue(ALERT_INCLUDE_ALL_STORAGE_KEY, String(alertIncludeAllNews))
-  }, [alertIncludeAllNews, mounted])
+    persistValue(ALERT_INCLUDE_PREFERREDS_STORAGE_KEY, String(alertIncludePreferreds))
+  }, [alertIncludeAllNews, alertIncludePreferreds, mounted])
 
   useEffect(() => {
     if (!mounted) return
@@ -307,6 +313,7 @@ export function usePushSubscription({
 
   const isPushScopeEnabled = (watchlistId: string): boolean => {
     if (watchlistId === "all") return alertIncludeAllNews
+    if (watchlistId === "preferreds") return alertIncludePreferreds
     return alertWatchlistIds.has(watchlistId)
   }
 
@@ -314,6 +321,11 @@ export function usePushSubscription({
     if (watchlistId === "all") {
       setPushScopeSelectionError(null)
       setAlertIncludeAllNews((previous) => !previous)
+      return
+    }
+    if (watchlistId === "preferreds") {
+      setPushScopeSelectionError(null)
+      setAlertIncludePreferreds((previous) => !previous)
       return
     }
 
@@ -413,7 +425,6 @@ export function usePushSubscription({
   }
 
   return {
-    alertIncludeAllNews,
     activePushScopeCount,
     activePushScopeNames,
     isPushScopeEnabled,

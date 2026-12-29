@@ -10,6 +10,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...actual,
     fetchNews: vi.fn(),
     fetchNewsIds: vi.fn(),
+    fetchPreferreds: vi.fn(() => Promise.resolve({ items: [] })),
     fetchSourceStatus: vi.fn(() => Promise.resolve({ problems: [], sources: [], coverage: [] })),
     fetchTickers: vi.fn(),
   }
@@ -17,7 +18,6 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 vi.mock("@/hooks/usePushSubscription", () => ({
   usePushSubscription: vi.fn(() => ({
-    alertIncludeAllNews: true,
     activePushScopeCount: 0,
     activePushScopeNames: [],
     isPushScopeEnabled: vi.fn(() => false),

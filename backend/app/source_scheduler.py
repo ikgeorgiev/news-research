@@ -19,6 +19,7 @@ from app.ingestion import (
     prune_feed_history,
     run_feed_ingestion,
     run_post_ingestion_remaps,
+    run_preferred_refresh,
     run_push_alerts,
     run_stale_revalidation,
     sync_runtime_state,
@@ -169,6 +170,7 @@ class SourceCoordinator:
 
     def _maintenance(self, ticker_sync: dict[str, int]) -> None:
         with self.factory() as db:
+            run_preferred_refresh(db, self.stop.is_set)
             run_post_ingestion_remaps(db, self.settings, ticker_sync=ticker_sync)
             if not self.stop.is_set():
                 run_stale_revalidation(db, self.settings)

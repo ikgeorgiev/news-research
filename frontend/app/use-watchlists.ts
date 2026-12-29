@@ -5,10 +5,11 @@ import { FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent, useEffect, 
 import { persistJson, readJson } from "@/lib/local-storage"
 import { Watchlist } from "@/lib/types"
 
-import { createWatchlistId } from "./page-helpers"
+import { createWatchlistId, PREFERREDS_VIEW } from "./page-helpers"
 
-const DEFAULT_WATCHLISTS: Watchlist[] = [
+export const DEFAULT_WATCHLISTS: Watchlist[] = [
   { id: "all", name: "All News", tickers: [] },
+  { id: PREFERREDS_VIEW, name: "Preferreds", tickers: [] },
 ]
 
 export type ContextMenuState = { watchlistId: string; x: number; y: number } | null

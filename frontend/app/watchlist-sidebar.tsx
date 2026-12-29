@@ -3,8 +3,10 @@
 import { KeyboardEvent, useMemo } from "react"
 
 import { BellIcon } from "./page-icons"
-import { buildNewsFilters, matchesNewsFilters } from "./page-helpers"
+import { buildNewsFilters, matchesNewsFilters, PREFERREDS_VIEW } from "./page-helpers"
+import { SymbolPicker } from "./symbol-finder"
 import { WatchlistSidebarModel } from "./use-page-controller"
+import { DEFAULT_WATCHLISTS } from "./use-watchlists"
 
 function renderUnreadBadge(active: boolean, count: number) {
   if (count <= 0) return null
@@ -23,7 +25,6 @@ export function WatchlistSidebar({
 }) {
   const {
     activeWatchlistId,
-    alertIncludeAllNews,
     closeContextMenu,
     contextMenu,
     customWatchlists,
@@ -39,6 +40,7 @@ export function WatchlistSidebar({
     newWatchlistName,
     newWatchlistProvider,
     newWatchlistQuery,
+    preferredUnreadCount,
     providerOptions,
     readKeys,
     renameValue,
@@ -51,7 +53,7 @@ export function WatchlistSidebar({
     setNewWatchlistQuery,
     setRenameValue,
     setRenamingWatchlistId,
-    tickers,
+    symbolGroups,
     togglePushScope,
     toggleTickerSelection,
     trackedUnreadItems,
@@ -87,29 +89,34 @@ export function WatchlistSidebar({
         <p>MARKET DATA</p>
       </div>
 
-      <div
-        className={`watchlist-item all-news-item ${activeWatchlistId === "all" ? "active" : ""}`}
-        onClick={() => selectWatchlist("all")}
-        onContextMenu={(event) => handleWatchlistContextMenu(event, "all")}
-        onKeyDown={(event) => handleWatchlistContextMenu(event, "all")}
-      >
-        <button type="button" className="watchlist-select" aria-current={activeWatchlistId === "all" ? "true" : undefined}>
-          All News
-        </button>
-        <div className="watchlist-item-actions">
-          <button
-            className={`icon-button icon-button-tight ${alertIncludeAllNews ? "icon-button-active" : ""}`}
-            title={
-              alertIncludeAllNews
-                ? "Disable push notifications for All News"
-                : "Enable push notifications for All News"
-            }
-            onClick={(event) => handleTogglePushScope("all", event)}
-          >
-            <BellIcon active={alertIncludeAllNews} />
-          </button>
-          {renderUnreadBadge(activeWatchlistId === "all", unreadCount)}
-        </div>
+      <div className="main-views">
+        {DEFAULT_WATCHLISTS.map(({ id, name }) => {
+          const active = activeWatchlistId === id
+          const alerts = isPushScopeEnabled(id)
+          return (
+            <div
+              key={id}
+              className={`watchlist-item main-view-item ${active ? "active" : ""}`}
+              onClick={() => selectWatchlist(id)}
+              onContextMenu={(event) => handleWatchlistContextMenu(event, id)}
+              onKeyDown={(event) => handleWatchlistContextMenu(event, id)}
+            >
+              <button type="button" className="watchlist-select" aria-current={active ? "true" : undefined}>
+                {name}
+              </button>
+              <div className="watchlist-item-actions">
+                <button
+                  className={`icon-button icon-button-tight ${alerts ? "icon-button-active" : ""}`}
+                  title={`${alerts ? "Disable" : "Enable"} push notifications for ${name}`}
+                  onClick={(event) => handleTogglePushScope(id, event)}
+                >
+                  <BellIcon active={alerts} />
+                </button>
+                {renderUnreadBadge(active, id === PREFERREDS_VIEW ? preferredUnreadCount : unreadCount)}
+              </div>
+            </div>
+          )
+        })}
       </div>
 
       <div className="sidebar-section-header">
@@ -209,22 +216,7 @@ export function WatchlistSidebar({
             value={newWatchlistQuery}
             onChange={(event) => setNewWatchlistQuery(event.target.value)}
           />
-          <div className="ticker-selector">
-            {tickers.map((tickerItem) => (
-              <label
-                key={tickerItem.symbol}
-                className="ticker-selector-option"
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedTickers.has(tickerItem.symbol)}
-                  onChange={() => toggleTickerSelection(tickerItem.symbol)}
-                  className="ticker-selector-checkbox"
-                />
-                {tickerItem.symbol}
-              </label>
-            ))}
-          </div>
+          <SymbolPicker groups={symbolGroups} selected={selectedTickers} onToggle={toggleTickerSelection} />
           <div className="watchlist-form-actions">
             <button
               type="submit"
@@ -270,7 +262,7 @@ export function WatchlistSidebar({
           <button type="button" className="context-menu-item" onClick={() => handleMarkAllRead(contextMenu.watchlistId)}>
             Mark All Items as Read
           </button>
-          {contextMenu.watchlistId !== "all" && (
+          {!DEFAULT_WATCHLISTS.some(view => view.id === contextMenu.watchlistId) && (
             <>
               <button type="button" className="context-menu-item" onClick={() => handleStartRename(contextMenu.watchlistId)}>
                 Rename

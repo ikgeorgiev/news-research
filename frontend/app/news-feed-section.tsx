@@ -1,6 +1,6 @@
 "use client"
 
-import { MouseEvent, RefObject, useState } from "react"
+import { MouseEvent, ReactNode, RefObject, useState } from "react"
 
 import { NewsItem, NewsSort } from "@/lib/types"
 
@@ -9,10 +9,14 @@ import { ArticleSummary } from "./article-summary"
 import { ArticleReader } from "./article-reader"
 import { articleLink, excerptOnly } from "@/lib/article-link"
 import { formatDetailedDate } from "./page-helpers"
+import { IssueIndex, SymbolPills } from "./symbol-pills"
 
 type NewsFeedSectionProps = {
+  children?: ReactNode
+  emptyState?: ReactNode
   expandedIds: Set<number>
   feedContainerRef: RefObject<HTMLElement | null>
+  issues?: IssueIndex
   items: NewsItem[]
   loadMore: () => void
   loadPendingArticles: () => void
@@ -21,8 +25,10 @@ type NewsFeedSectionProps = {
   markAsRead: (item: NewsItem) => void
   markAsReadAndOpen: (item: NewsItem, event: MouseEvent) => void
   nextCursor: string | null
+  onSelectSymbol?: (symbol: string) => void
   pendingNewItems: NewsItem[]
   readKeys: Set<string>
+  selectedSymbol?: string
   sort?: NewsSort
   toggleRead: (item: NewsItem, event?: MouseEvent) => void
   toggleSummary: (item: NewsItem) => void
@@ -30,8 +36,11 @@ type NewsFeedSectionProps = {
 }
 
 export function NewsFeedSection({
+  children,
+  emptyState,
   expandedIds,
   feedContainerRef,
+  issues,
   items,
   loadMore,
   loadPendingArticles,
@@ -40,8 +49,10 @@ export function NewsFeedSection({
   markAsRead,
   markAsReadAndOpen,
   nextCursor,
+  onSelectSymbol,
   pendingNewItems,
   readKeys,
+  selectedSymbol,
   sort = "published",
   toggleRead,
   toggleSummary,
@@ -54,18 +65,23 @@ export function NewsFeedSection({
   }
   return (
     <section className="feed-container" ref={feedContainerRef} aria-busy={loading || loadingMore}>
-      {pendingNewItems.length > 0 && (
-        <button type="button" className="new-articles-banner" onClick={loadPendingArticles}>
-          {pendingNewItems.length} new article{pendingNewItems.length !== 1 ? "s" : ""} available
-          {" "}click to load
-        </button>
-      )}
+      <div className="feed-top">
+        {pendingNewItems.length > 0 && (
+          <button type="button" className="new-articles-banner" onClick={loadPendingArticles}>
+            {pendingNewItems.length} new article{pendingNewItems.length !== 1 ? "s" : ""} available
+            {" "}click to load
+          </button>
+        )}
+        {children}
+      </div>
       {!loading && items.length === 0 && (
         <div className="feed-empty-state">
-          <p className="feed-empty-title">No news found</p>
-          <p className="feed-empty-subtitle">
-            Try adjusting your filters or switching watchlists.
-          </p>
+          {emptyState ?? <>
+            <p className="feed-empty-title">No news found</p>
+            <p className="feed-empty-subtitle">
+              Try adjusting your filters or switching watchlists.
+            </p>
+          </>}
         </div>
       )}
       {items.map((item) => {
@@ -103,17 +119,7 @@ export function NewsFeedSection({
                       {category && <span className="source-origin"> · {category}</span>}
                       {link?.original && item.provider !== link.publisher && <span className="source-origin"> · {link.publisher}</span>}
                     </span>
-                    <div className="ticker-rack">
-                      {item.tickers.length > 0 ? (
-                        item.tickers.map((ticker) => (
-                          <span key={ticker} className="ticker-pill">
-                            {ticker}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="ticker-pill">GENERAL</span>
-                      )}
-                    </div>
+                    <SymbolPills item={item} issues={issues} selected={selectedSymbol} onSelect={onSelectSymbol} />
                   </div>
                   <ArticleTime item={item} sort={sort} />
                 </div>
@@ -155,12 +161,12 @@ export function NewsFeedSection({
         )
       })}
 
-      {(!loading || items.length > 0) && <div className="load-more-container">
+      {items.length > 0 && <div className="load-more-container">
         <button className="primary" disabled={loading || !nextCursor || loadingMore} onClick={loadMore}>
           {loadingMore ? "Loading..." : nextCursor ? "Load More" : "End of results"}
         </button>
       </div>}
-      {readingItem && <ArticleReader key={readingItem.id} item={readingItem} openArticle={markAsReadAndOpen} onClose={() => setReadingItem(null)} />}
+      {readingItem && <ArticleReader key={readingItem.id} item={readingItem} issues={issues} openArticle={markAsReadAndOpen} onClose={() => setReadingItem(null)} />}
     </section>
   )
 }

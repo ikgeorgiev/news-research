@@ -1,6 +1,8 @@
 """Push eligibility, per-browser receipts and payload encoding."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import logging
@@ -11,8 +13,9 @@ from sqlalchemy.orm import Session
 
 from app.article_filters import GENERAL_UNMAPPED_PROVIDER, build_article_query
 from app.config import Settings
-from app.models import Article, ArticleTicker, PushReceipt, PushSubscription, Ticker
-from app.query_utils import iter_chunks
+from app.models import Article, ArticlePreferred, ArticleTicker, PushReceipt, PushSubscription, Ticker
+from app.preferreds import get_preferreds
+from app.query_utils import active_preferred_links, iter_chunks
 from app.sources import has_republisher_attribution
 from app.utils import sha256_str
 
@@ -20,6 +23,7 @@ from app.utils import sha256_str
 logger = logging.getLogger("app.push_alerts")
 
 ALL_SCOPE_KEY = "all"
+PREFERREDS_SCOPE_KEY = "preferreds"
 # RFC 8291 section 4 reserves 103 bytes of the 4096-byte record for encryption.
 MAX_PUSH_PLAINTEXT_BYTES = 3993
 
@@ -35,6 +39,7 @@ class PushScopeQuery:
     provider: str | None
     q: str | None
     include_unmapped_from_provider: str | None
+    preferreds: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,10 +81,12 @@ class NormalizedPushWatchlist:
 class NormalizedPushScopes:
     include_all_news: bool
     watchlists: tuple[NormalizedPushWatchlist, ...]
+    include_preferreds: bool = False
 
     def to_payload(self) -> dict[str, Any]:
         return {
             "include_all_news": self.include_all_news,
+            "include_preferreds": self.include_preferreds,
             "watchlists": [watchlist.to_payload() for watchlist in self.watchlists],
         }
 
@@ -93,6 +100,17 @@ class NormalizedPushScopes:
                     provider=None,
                     q=None,
                     include_unmapped_from_provider=GENERAL_UNMAPPED_PROVIDER,
+                )
+            )
+        if self.include_preferreds:
+            queries.append(
+                PushScopeQuery(
+                    key=PREFERREDS_SCOPE_KEY,
+                    tickers=(),
+                    provider=None,
+                    q=None,
+                    include_unmapped_from_provider=None,
+                    preferreds=True,
                 )
             )
         queries.extend(watchlist.to_scope_query() for watchlist in self.watchlists)
@@ -159,6 +177,7 @@ def coerce_normalized_scopes(
     return NormalizedPushScopes(
         include_all_news=include_all_news,
         watchlists=tuple(watchlists),
+        include_preferreds=bool(raw.get("include_preferreds", False)),
     )
 
 
@@ -173,6 +192,7 @@ def _build_scope_query(db: Session, *, scope_query: PushScopeQuery):
         provider=scope_query.provider,
         q=scope_query.q,
         include_unmapped_from_provider=scope_query.include_unmapped_from_provider,
+        preferreds=scope_query.preferreds,
     )
 
 
@@ -294,6 +314,36 @@ def configure_push_scopes(db: Session, subscription: PushSubscription, scopes: d
     return seeded
 
 
+@contextmanager
+def without_new_alerts(db: Session, article_ids: list[int]) -> Iterator[None]:
+    """Matches added to saved articles are history. Alerts that were already pending still go out."""
+    listed = get_preferreds().by_symbol
+    pending: list[tuple[int, list[PushScopeQuery], set[int]]] = []
+
+    def unseen(subscription_id: int, scopes: list[PushScopeQuery]) -> set[int]:
+        return {
+            article_id
+            for scope in scopes
+            for article_id in db.scalars(
+                unseen_article_ids(db, scope, subscription_id).where(Article.id.in_(article_ids))
+            )
+        }
+
+    for subscription in db.scalars(select(PushSubscription).where(
+        PushSubscription.active.is_(True), PushSubscription.receipts_initialized.is_(True),
+    )).all():
+        scopes = coerce_normalized_scopes(subscription.alert_scopes_json).scope_queries()
+        if any(scope.preferreds or scope.q or listed.keys() & set(scope.tickers) for scope in scopes):
+            pending.append((subscription.id, scopes, unseen(subscription.id, scopes)))
+    yield
+    for subscription_id, scopes, before in pending:
+        db.add_all(
+            PushReceipt(subscription_id=subscription_id, article_id=article_id)
+            for article_id in unseen(subscription_id, scopes) - before
+        )
+    db.flush()
+
+
 def _article_tickers_map(db: Session, article_ids: list[int]) -> dict[int, list[str]]:
     if not article_ids:
         return {}
@@ -305,6 +355,14 @@ def _article_tickers_map(db: Session, article_ids: list[int]) -> dict[int, list[
                 .join(Ticker, Ticker.id == ArticleTicker.ticker_id)
                 .where(ArticleTicker.article_id.in_(chunk), Ticker.active.is_(True))
                 .order_by(ArticleTicker.article_id.asc(), Ticker.symbol.asc())
+            ).all()
+        )
+        # The series follow the funds: "GAB, GAB-K".
+        rows.extend(
+            db.execute(
+                active_preferred_links(select(ArticlePreferred.article_id, ArticlePreferred.symbol))
+                .where(ArticlePreferred.article_id.in_(chunk))
+                .order_by(ArticlePreferred.article_id.asc(), ArticlePreferred.symbol.asc())
             ).all()
         )
     mapped: dict[int, list[str]] = {}

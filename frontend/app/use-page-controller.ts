@@ -3,20 +3,23 @@
 import { FormEvent, MouseEvent, useState } from "react"
 
 import { usePushSubscription } from "@/hooks/usePushSubscription"
+import type { SymbolGroup } from "@/lib/symbol-search"
 import { Watchlist } from "@/lib/types"
 
 import {
   buildNewsFilters,
   matchesNewsFilters,
+  PREFERREDS_VIEW,
   STATIC_PROVIDER_OPTIONS,
 } from "./page-helpers"
 import { useFeedPreferences } from "./use-feed-preferences"
 import { useNewsFeed } from "./use-news-feed"
-import { ContextMenuState, useWatchlists } from "./use-watchlists"
+import { usePreferreds } from "./use-preferreds"
+import { ContextMenuState, DEFAULT_WATCHLISTS, useWatchlists } from "./use-watchlists"
 
 export type WatchlistSidebarModel = {
   activeWatchlistId: string
-  alertIncludeAllNews: boolean
+  activeWatchlistName?: string
   closeContextMenu: () => void
   contextMenu: ContextMenuState
   customWatchlists: ReturnType<typeof useWatchlists>["customWatchlists"]
@@ -32,6 +35,7 @@ export type WatchlistSidebarModel = {
   newWatchlistName: string
   newWatchlistProvider: string
   newWatchlistQuery: string
+  preferredUnreadCount: number
   providerOptions: string[]
   readKeys: Set<string>
   renameValue: string
@@ -44,7 +48,7 @@ export type WatchlistSidebarModel = {
   setNewWatchlistQuery: (value: string) => void
   setRenameValue: (value: string) => void
   setRenamingWatchlistId: (value: string | null) => void
-  tickers: ReturnType<typeof useNewsFeed>["tickers"]
+  symbolGroups: SymbolGroup[]
   togglePushScope: (watchlistId: string) => void
   toggleTickerSelection: (symbol: string) => void
   trackedUnreadItems: ReturnType<typeof useFeedPreferences>["trackedUnreadItems"]
@@ -78,6 +82,11 @@ export function usePageController() {
     ticker,
   })
 
+  const symbols = usePreferreds(newsFeed.tickers, newsFeed.totalCount)
+  const onlyPreferreds = watchlists.activeWatchlistId === PREFERREDS_VIEW
+  const selectedIssue = symbols.issueBySymbol.get(ticker)
+  const selectedGroup = symbols.groups.find(group => group.fund === (selectedIssue?.fund ?? ticker))
+
   const preferences = useFeedPreferences({
     globalTrackedReadKeys: newsFeed.globalTrackedReadKeys,
     items: newsFeed.items,
@@ -105,7 +114,7 @@ export function usePageController() {
     watchlists.closeContextMenu()
 
     const watchlist = watchlists.customWatchlists.find((item) => item.id === watchlistId)
-    if (watchlistId !== "all" && !watchlist) return
+    if (!watchlist && !DEFAULT_WATCHLISTS.some(view => view.id === watchlistId)) return
     const params = watchlistId === watchlists.activeWatchlistId
       ? newsFeed.filters
       : buildNewsFilters(watchlistId, watchlist)
@@ -121,7 +130,7 @@ export function usePageController() {
 
   const sidebar: WatchlistSidebarModel = {
     activeWatchlistId: watchlists.activeWatchlistId,
-    alertIncludeAllNews: push.alertIncludeAllNews,
+    activeWatchlistName: watchlists.activeWatchlist?.name,
     closeContextMenu: watchlists.closeContextMenu,
     contextMenu: watchlists.contextMenu,
     customWatchlists: watchlists.customWatchlists,
@@ -137,6 +146,7 @@ export function usePageController() {
     newWatchlistName: watchlists.newWatchlistName,
     newWatchlistProvider: watchlists.newWatchlistProvider,
     newWatchlistQuery: watchlists.newWatchlistQuery,
+    preferredUnreadCount: symbols.preferredReadKeys.filter(key => !preferences.readKeys.has(key)).length,
     providerOptions: STATIC_PROVIDER_OPTIONS,
     readKeys: preferences.readKeys,
     renameValue: watchlists.renameValue,
@@ -149,7 +159,7 @@ export function usePageController() {
     setNewWatchlistQuery: watchlists.setNewWatchlistQuery,
     setRenameValue: watchlists.setRenameValue,
     setRenamingWatchlistId: watchlists.setRenamingWatchlistId,
-    tickers: newsFeed.tickers,
+    symbolGroups: symbols.groups,
     togglePushScope: push.togglePushScope,
     toggleTickerSelection: watchlists.toggleTickerSelection,
     trackedUnreadItems: preferences.trackedUnreadItems,
@@ -171,6 +181,16 @@ export function usePageController() {
     preferences,
     push,
     sidebar,
+    symbols: {
+      error: symbols.error,
+      groups: onlyPreferreds ? symbols.groups.filter(group => group.issues.length) : symbols.groups,
+      issueBySymbol: symbols.issueBySymbol,
+      onlyPreferreds,
+      selectedGroup: selectedGroup?.issues.length ? selectedGroup : undefined,
+      selectedIssue,
+      // Choosing the current symbol in the news again shows everything.
+      toggle: (symbol: string) => setTicker(current => current === symbol ? "" : symbol),
+    },
     triggerRefresh: newsFeed.triggerRefresh,
   }
 }

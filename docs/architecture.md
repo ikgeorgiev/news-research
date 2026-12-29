@@ -31,6 +31,14 @@ An alternate feed link must already belong to the same article and match its exa
 
 Automatic redirects remain disabled. For a new [307 response](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8), one canonical slug change is allowed only on the same HTTPS Business Wire host, release ID and language. This rechecks the live lease and host limits, counts both requests and excludes query strings, credentials, ports and redirect chains. An explicit wait stops the hop. [Access refusals](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.4) stay recorded across restarts. Earlier holds have no trusted redirect target and are never automatically replayed.
 
+## Fund Preferreds
+
+- **List:** `data/fund_preferreds.csv` is read directly, and again when it changes. A broken file keeps the last good list. The database stores only the links (`article_preferreds`) and which version of the list each fund's saved articles were matched with (`preferred_scans`). Both come from migration `20261229_0011`.
+- **Matching:** A release belongs to a series only when its text names it: by symbol in any common spelling (`GAB Pr K`, `GABPRK`, `GAB-K`), by series and rate (`5.00% Series K`), or by rate and type (`5.00% Notes due 2027`). Only series of funds already matched to the release count. Issuers often open with all their symbols, as in "(NasdaqGS: OXLC, OXLCL, OXLCN)". That names the company, so those symbols are ignored. When several series fit, none is linked. "Preferred Stock" without a series counts only for a fund with a single preferred.
+- **When:** Articles are matched on arrival, and again when a page lookup, a saved reader body or another fund match adds information. These steps only add links. When the list or `MATCHER_VERSION` changes, the maintenance worker matches the saved articles of the affected funds again. It uses saved text only and sends no alerts for them.
+- **Filters and alerts:** `ticker` accepts funds and preferreds together, and `preferreds=true` returns releases that name at least one. Watchlist scopes accept the same symbols. The push scope `include_preferreds` covers every preferred. Notifications name the series after the funds.
+- **Counts:** `/preferreds` counts all saved releases of a series. The page loads the list again when the number of saved releases changes.
+
 ## Reader Archives
 
 - **Immutable database archives:** After an article transaction and notification commit, validated publisher HTML bodies are normalized into inert JSON blocks (paragraphs, headings, lists, tables) and persisted once in PostgreSQL (`article_bodies`, migration `20261210_0007`, max 1 MiB, `ON CONFLICT DO NOTHING`). Legacy on-disk exports in `data/article-bodies/` can be imported idempotently with `backend/scripts/import_article_bodies.py`.
