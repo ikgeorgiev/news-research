@@ -190,4 +190,4 @@ def test_postgres_links_filters_and_labels_preferreds(disposable_postgres_engine
 
         db.delete(named)
         db.commit()
-        assert db.scalars(select(ArticlePreferred)).all() == []
+        assert {(link.article_id, link.symbol) for link in db.scalars(select(ArticlePreferred))} == {(general.id, "GAB")}
