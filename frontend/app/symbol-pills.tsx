@@ -1,4 +1,4 @@
-import { couponText, currentDay, issueName, issueTerms } from "@/lib/preferreds"
+import { currentDay, issueName, issueTerms } from "@/lib/preferreds"
 import type { NewsItem, PreferredItem } from "@/lib/types"
 
 export type IssueIndex = Map<string, PreferredItem>
@@ -36,7 +36,7 @@ export function SymbolPills({ issues, item, selected, onSelect }: {
                   event.stopPropagation()
                   onSelect?.(symbol)
                 }}>
-                {symbol}{issue && <span className="ticker-pill-rate">{couponText(issue)}</span>}
+                {symbol}
               </button>
             )
           })}

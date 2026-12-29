@@ -54,7 +54,9 @@ FromTimestamp = Annotated[datetime | None, Query(alias="from")]
 SymbolFilter = Annotated[
     str | None, Query(description="Fund, preferred or note symbols, separated by commas. Any may match"),
 ]
-OnlyPreferreds = Annotated[bool, Query(description="Only articles that name a listed preferred or note of their funds")]
+OnlyPreferreds = Annotated[
+    bool, Query(description="Only articles that name a preferred or note of their funds, or whose headline is about them"),
+]
 
 
 def _coalesce_row_timestamp(*values: datetime | None) -> datetime:
@@ -164,6 +166,8 @@ def _build_news_page_subquery(
 
 
 def _serialize_news_item(row: object, links=None) -> NewsItem:
+    tickers = _parse_aggregated_symbols(row.tickers)
+    linked = _parse_aggregated_symbols(row.preferreds)
     return NewsItem(
         id=row.id,
         read_key=row.read_key,
@@ -177,8 +181,10 @@ def _serialize_news_item(row: object, links=None) -> NewsItem:
         published_at=_published_at_for_response(row),
         first_seen_at=_first_seen_at_for_response(row),
         alert_sent_at=to_utc(row.alert_sent_at) if row.alert_sent_at is not None else None,
-        tickers=_parse_aggregated_symbols(row.tickers),
-        preferreds=_parse_aggregated_symbols(row.preferreds),
+        tickers=tickers,
+        # A headline about preferreds in general is linked to the fund's own symbol.
+        preferreds=[symbol for symbol in linked if symbol not in tickers],
+        about_preferreds=bool(linked),
         dedupe_group=row.dedupe_group,
     )
 

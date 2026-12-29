@@ -29,7 +29,10 @@ class NewsItem(BaseModel):
     first_seen_at: datetime
     alert_sent_at: datetime | None
     tickers: list[str]
-    preferreds: list[str] = Field(default_factory=list)
+    preferreds: list[str] = Field(default_factory=list, description="Preferreds and notes the article names")
+    about_preferreds: bool = Field(
+        default=False, description="The article names a preferred or note, or its headline is about them",
+    )
     dedupe_group: str
 
 

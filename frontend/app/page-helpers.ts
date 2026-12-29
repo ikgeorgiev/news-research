@@ -109,7 +109,7 @@ export function matchesNewsFilters(item: NewsItem, filters: NewsFilterParams): b
   const provider = item.provider.trim().toLowerCase()
   const symbols = [...item.tickers, ...item.preferreds ?? []]
   if (filters.provider && provider !== filters.provider.toLowerCase()) return false
-  if (filters.preferreds && !item.preferreds?.length) return false
+  if (filters.preferreds && !item.about_preferreds) return false
   if (filters.tickers?.length) {
     if (!filters.tickers.some(ticker => symbols.includes(ticker))) return false
   } else if (!item.tickers.length && provider !== filters.includeUnmappedFromProvider?.toLowerCase()) {

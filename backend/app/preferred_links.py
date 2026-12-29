@@ -13,10 +13,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models import Article, ArticleBody, ArticlePreferred, ArticleTicker, Ticker
-from app.preferreds import PreferredList, get_preferreds, match_preferreds
+from app.preferreds import PreferredList, get_preferreds, is_about_preferreds, match_preferreds
 from app.sse import notify_new_articles
 from app.ticker_extraction import _extract_article_body
-from app.utils import html_to_plain_text, strip_noise_elements
+from app.utils import html_to_plain_text, strip_noise_elements, to_utc
 
 logger = logging.getLogger(__name__)
 
@@ -65,10 +65,15 @@ def listed_funds(db: Session, article_ids: Collection[int], listed: PreferredLis
 
 
 def named_preferreds(article: Article, body: str, funds: Mapping[str, int], listed: PreferredList) -> dict[str, int]:
-    """The preferreds an article names, with the ticker id of the fund that issued each."""
+    """The preferreds an article names, with the ticker id of the fund that issued each.
+
+    A headline about preferreds or notes also adds the symbols of the funds themselves.
+    """
     text = "\n".join(filter(None, (article.title, article.summary, body)))
-    found = match_preferreds(text, {fund: listed.by_fund[fund] for fund in funds})
-    return {symbol: funds[listed.by_symbol[symbol].fund] for symbol in found}
+    published = to_utc(article.published_at).date()
+    found = match_preferreds(text, {fund: listed.by_fund[fund] for fund in funds}, published)
+    named = {symbol: funds[listed.by_symbol[symbol].fund] for symbol in found}
+    return {**named, **funds} if is_about_preferreds(article.title) else named
 
 
 def link_preferreds(db: Session, article: Article, *, body: str = "", page_html: str | None = None) -> bool:

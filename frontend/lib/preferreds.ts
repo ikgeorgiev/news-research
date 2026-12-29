@@ -21,7 +21,7 @@ export function hasMatured(issue: PreferredItem, today: string): boolean {
   return date !== null && date < today
 }
 
-export const couponText = (issue: PreferredItem) => issue.coupon === null ? "" : `${rate.format(issue.coupon)}%`
+const couponText = (issue: PreferredItem) => issue.coupon === null ? "" : `${rate.format(issue.coupon)}%`
 
 /** The name investors use: "5.00% Series K" or "8.75% Notes 2030". */
 export function issueName(issue: PreferredItem): string {

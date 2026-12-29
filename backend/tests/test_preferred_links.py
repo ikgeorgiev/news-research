@@ -35,6 +35,7 @@ from tests.helpers import call_ingest, seed_article, seed_source, seed_ticker
 
 NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
 SERIES_K = "The Fund declared a distribution for its 5.00% Series K Cumulative Preferred Stock."
+GENERAL = "Fund Announces Preferred Dividends"
 FIXTURE_LIST = Path(__file__).with_name("fixtures") / "fund_preferreds.csv"
 
 
@@ -61,8 +62,8 @@ def own_list(tmp_path, monkeypatch):
     return keep
 
 
-def add_article(db, *tickers, slug, summary="", age_hours=0, body=None):
-    article = seed_article(db, slug=slug, summary=summary, published_at=NOW - timedelta(hours=age_hours))
+def add_article(db, *tickers, slug, title=None, summary="", age_hours=0, body=None):
+    article = seed_article(db, slug=slug, title=title, summary=summary, published_at=NOW - timedelta(hours=age_hours))
     db.add_all(ArticleTicker(article_id=article.id, ticker_id=ticker.id) for ticker in tickers)
     if body is not None:
         db.add(ArticleBody(article_id=article.id, wire_key=slug, body_json=json.dumps(
@@ -118,6 +119,28 @@ def test_symbol_filters_mix_funds_and_series(db_session, funds):
     assert news_ids(db, preferreds=True, ticker="UTF") == []
     assert news_ids(db, q="gab-k") == [series.id]
     assert news_ids(db, q="title fund") == [fund.id]
+
+
+def test_a_headline_about_preferreds_is_enough_for_the_view(db_session, funds):
+    db = db_session
+    general = add_article(db, funds["GAB"], slug="general", title=GENERAL)
+    series = add_article(db, funds["GAB"], slug="series", title="Fund Prices 5.00% Series K Preferred", age_hours=1)
+    fund = add_article(db, funds["GAB"], slug="fund", age_hours=2)
+    unlisted = add_article(db, funds["UTF"], slug="unlisted", title=GENERAL, age_hours=3)
+    for article in (general, series, fund, unlisted):
+        link_preferreds(db, article)
+    db.commit()
+
+    assert news_ids(db, preferreds=True) == news_ids(db, preferreds=True, ticker="GAB") == [general.id, series.id]
+    assert news_ids(db, ticker="GAB-K") == [series.id]
+    assert [(item.tickers, item.preferreds, item.about_preferreds) for item in list_news(db=db).items] == [
+        (["GAB"], [], True), (["GAB"], ["GAB-K"], True), (["GAB"], [], False), (["UTF"], [], False),
+    ]
+    assert {item.symbol for item in list_preferreds(db=db).items if item.article_count} == {"GAB-K"}
+
+    funds["GAB"].active = False
+    db.commit()
+    assert news_ids(db, preferreds=True) == []
 
 
 def test_series_filter_and_labels_add_no_queries(db_session, funds):
@@ -265,6 +288,22 @@ def test_a_link_from_an_unsaved_page_is_kept_but_a_disproved_one_is_not(db_sessi
     assert links(db) == {(page_only.id, "GAB-K")}
 
 
+def test_an_assumed_link_to_a_matured_preferred_is_removed(db_session):
+    """The first rules took "Preferred Distributions" for EICA two weeks after EICA had matured."""
+    db = db_session
+    fund = seed_ticker(db, symbol="EIC")
+    title = "Eagle Point Income Company Announces Common and Preferred Distributions"
+    before = add_article(db, fund, slug="before", title=title, age_hours=24 * 40)
+    after = add_article(db, fund, slug="after", title=title, age_hours=24 * 18)
+    named = add_article(db, fund, slug="named", summary="It redeemed its 5.00% Series A Term Preferred Shares.")
+    db.add_all(
+        ArticlePreferred(article_id=article.id, symbol="EICA", ticker_id=fund.id) for article in (before, after, named)
+    )
+    db.commit()
+    assert refresh_preferred_links(db) == 2
+    assert links(db) == {(before.id, "EIC"), (before.id, "EICA"), (after.id, "EIC"), (named.id, "EICA")}
+
+
 def test_missing_list_and_early_stop_change_nothing(db_session, funds, own_list):
     db = db_session
     article = add_article(db, funds["GAB"], slug="kept", summary=SERIES_K)
@@ -339,20 +378,30 @@ def test_alerts_follow_preferreds(db_session, funds, send, scopes):
     assert send() == []
 
 
+def test_alert_for_a_general_headline_names_the_fund_once(db_session, funds, send):
+    db = db_session
+    subscribe(db, {"include_all_news": False, "include_preferreds": True})
+    link_preferreds(db, add_article(db, funds["GAB"], slug="general", title=GENERAL))
+    db.commit()
+    payload, = send()
+    assert payload["body"] == f"GAB\n{GENERAL}"
+
+
 def test_updating_the_list_never_announces_old_releases(db_session, funds, send, own_list):
     db = db_session
     old = add_article(db, funds["GAB"], slug="old", summary=SERIES_K, age_hours=500)
-    own_list("GAB-H")
+    general = add_article(db, funds["GAB"], slug="general", title=GENERAL, age_hours=400)
+    own_list("GDV-K")
     refresh_preferred_links(db)
     subscription = subscribe(db, {
         "include_all_news": False, "include_preferreds": True, "watchlists": [{"id": "gdv", "tickers": ["GDV"]}],
     })
     pending = add_article(db, funds["GAB"], funds["GDV"], slug="pending", summary="5.00% Series K Preferred")
 
-    own_list("GAB-H", "GAB-K")
-    assert refresh_preferred_links(db) == 2
+    own_list("GAB-K", "GDV-K")
+    assert refresh_preferred_links(db) == 3
     receipts = db.scalars(select(PushReceipt.article_id).where(PushReceipt.subscription_id == subscription.id)).all()
-    assert receipts == [old.id]
+    assert set(receipts) == {old.id, general.id}
     payload, = send()
     assert payload["article_ids"] == [pending.id]
 

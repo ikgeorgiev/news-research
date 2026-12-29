@@ -107,8 +107,9 @@ class ArticleTicker(Base):
 
 
 class ArticlePreferred(Base):
-    """A release that names a preferred or note of one of its funds.
+    """A release about a preferred or note of one of its funds.
 
+    The symbol is the fund's own when the headline is about preferreds or notes in general.
     Derived from article text, and shown only while the article is still linked to the fund.
     """
 

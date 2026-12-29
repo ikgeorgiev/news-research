@@ -10,6 +10,7 @@ from app.models import Article, ArticleBody, ArticlePreferred, ArticleTicker, Pr
 from app.preferred_links import insert_missing, listed_funds, named_preferreds, saved_body_text
 from app.preferreds import PreferredList, get_preferreds
 from app.push_scopes import without_new_alerts
+from app.utils import to_utc
 
 BATCH_SIZE = 50
 
@@ -73,9 +74,12 @@ def _relink(db: Session, batch, listed: PreferredList) -> int:
             {"article_id": article.id, "symbol": symbol, "ticker_id": ticker_id}
             for symbol, ticker_id in named.items() if symbol not in before
         ]
+        published = to_utc(article.published_at).date()
         # Without a saved body, an earlier link may come from a page that is no longer at hand.
+        # That is not enough for an issue that had already matured.
         removed += [
-            (article.id, symbol) for symbol in before - named.keys() if body or symbol not in listed.by_symbol
+            (article.id, symbol) for symbol in before - named.keys()
+            if body or symbol not in listed.by_symbol or listed.by_symbol[symbol].had_matured(published)
         ]
     for article_id, symbol in removed:
         db.execute(delete(ArticlePreferred).where(

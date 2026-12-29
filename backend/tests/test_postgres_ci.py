@@ -156,13 +156,15 @@ def test_postgres_links_filters_and_labels_preferreds(disposable_postgres_engine
             seed_article(db, slug=slug, summary=summary, published_at=now)
             for slug, summary in (("named", "Series K Preferred and Series H Preferred"), ("plain", ""), ("other", ""))
         )
+        general = seed_article(db, slug="general", title="Fund Announces Preferred Dividends", published_at=now)
         db.add_all(
             ArticleTicker(article_id=article.id, ticker_id=funds[symbol].id)
-            for article, symbol in ((named, "GAB"), (named, "UTF"), (plain, "GAB"), (other, "UTF"))
+            for article, symbol in ((named, "GAB"), (named, "UTF"), (plain, "GAB"), (other, "UTF"), (general, "GAB"))
         )
         db.commit()
         assert link_preferreds(db, named)
         assert not link_preferreds(db, named)
+        assert link_preferreds(db, general)
         db.commit()
 
         def ids(**filters) -> set[int]:
@@ -170,19 +172,22 @@ def test_postgres_links_filters_and_labels_preferreds(disposable_postgres_engine
             assert found == set(list_news_ids(db=db, **filters).ids)
             return found
 
-        assert ids(ticker="GAB-K") == ids(preferreds=True) == ids(q="gab-k") == {named.id}
+        assert ids(ticker="GAB-K") == ids(q="gab-k") == {named.id}
+        assert ids(preferreds=True) == {named.id, general.id}
         assert ids(ticker="GAB-K,UTF") == {named.id, other.id}
-        assert ids(ticker="GAB") == {named.id, plain.id}
-        labelled = next(item for item in list_news(db=db).items if item.id == named.id)
-        assert (labelled.tickers, labelled.preferreds) == (["GAB", "UTF"], ["GAB-H", "GAB-K"])
+        assert ids(ticker="GAB") == {named.id, plain.id, general.id}
+        labels = {item.id: (item.tickers, item.preferreds, item.about_preferreds) for item in list_news(db=db).items}
+        assert labels[named.id] == (["GAB", "UTF"], ["GAB-H", "GAB-K"], True)
+        assert labels[general.id] == (["GAB"], [], True)
+        assert labels[plain.id] == (["GAB"], [], False)
         assert {item.symbol for item in list_preferreds(db=db).items if item.article_count} == {"GAB-H", "GAB-K"}
 
         db.query(ArticlePreferred).delete()
         db.commit()
-        assert refresh_preferred_links(db) == 1
+        assert refresh_preferred_links(db) == 2
         assert refresh_preferred_links(db) == 0
         assert ids(ticker="GAB-H") == {named.id}
 
         db.delete(named)
         db.commit()
-        assert db.scalars(select(ArticlePreferred)).all() == []
+        assert {(link.article_id, link.symbol) for link in db.scalars(select(ArticlePreferred))} == {(general.id, "GAB")}
