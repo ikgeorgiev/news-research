@@ -69,7 +69,7 @@ Keep PostgreSQL in Docker and run backend/frontend locally with hot reload:
 
 - `dev.ps1` runs both app helpers in the same PowerShell terminal on Windows. Use `-StartDb` to start Docker's PostgreSQL service and wait for it, or `-DisableScheduler` to skip background polling.
 - `dev-db.ps1` starts only the `db` service (`docker compose up -d db`).
-- `dev-backend.ps1` manages `backend/.venv`, syncs exact pins when stale, ensures the target DB exists, runs `python migrate.py`, and starts Uvicorn. Hot reload watches `backend/app` only. Restart after changing migrations or environment settings. Pass `-DisableScheduler` to disable background polling for one run, or `-Port` / `-BindHost` / `-DbHost` / `-DbPort` to override defaults. If `ADMIN_API_KEY` is blank in `.env`, a temporary undisclosed key is generated.
+- `dev-backend.ps1` manages `backend/.venv`, syncs exact pins when stale, ensures the target DB exists, runs `python migrate.py`, and starts Uvicorn. Hot reload watches `backend/app` only and restarts only the backend. Restart after changing migrations or environment settings. Pass `-DisableScheduler` to disable background polling for one run, or `-Port` / `-BindHost` / `-DbHost` / `-DbPort` to override defaults. If `ADMIN_API_KEY` is blank in `.env`, a temporary undisclosed key is generated.
 - `dev-frontend.ps1` syncs `frontend/node_modules` via `npm ci` when stale and points `NEXT_PUBLIC_API_BASE` at `http://127.0.0.1:8001` (override with `-Port` / `-ApiBase`).
 - `clean-local.ps1` removes generated build/test caches (`-Dependencies` also removes `backend/.venv` and `frontend/node_modules`).
 
