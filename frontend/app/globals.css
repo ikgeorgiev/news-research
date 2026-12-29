@@ -641,7 +641,6 @@ button:disabled {
 .reader-tickers { display: flex; flex: 1; flex-wrap: wrap; gap: 5px; min-width: 100px; }
 .reader-tickers span { border: 1px solid var(--rule); border-radius: 3px; padding: 3px 7px; font-size: 11px; font-weight: 600; line-height: 1.4; }
 .reader-tickers span[data-issue] { border-color: var(--link); color: var(--link); }
-.reader-tickers small { margin-left: 6px; font-size: inherit; font-weight: 400; }
 .reader-publisher-link { flex: none; padding: 8px 12px; border: 1px solid var(--link); border-radius: 4px; color: var(--link); text-decoration: none; font-size: 12px; font-weight: 600; }
 .reader-publisher-link:hover { background: var(--wash); }
 .reader-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -744,11 +743,10 @@ button:disabled {
   height: 18px;
 }
 .ticker-pill:is(button):hover:not(:disabled) { background: rgba(30, 64, 175, .5); border-color: var(--accent-text); }
-.ticker-pill[data-issue] { gap: .35rem; background: transparent; border-color: var(--issue-border); color: var(--issue); }
+.ticker-pill[data-issue] { background: transparent; border-color: var(--issue-border); color: var(--issue); }
 .ticker-pill[data-issue]:is(button):hover:not(:disabled) { background: #6b57a34d; border-color: var(--issue); }
 .ticker-pill[aria-pressed="true"] { background: rgba(36, 91, 239, .45); border-color: var(--accent-text); color: var(--text-solid); }
 .ticker-pill[data-issue][aria-pressed="true"] { background: #6b57a380; border-color: var(--issue); }
-.ticker-pill-rate { font-weight: 400; letter-spacing: 0; opacity: .85; }
 
 .icon-button {
   background: transparent;
@@ -1007,7 +1005,6 @@ button:disabled {
   .symbol-finder .symbol-options ul { max-height: 320px; }
   .symbol-option { padding-block: .6rem; }
   .ticker-pill { height: 24px; font-size: .7rem; letter-spacing: 0; }
-  .ticker-pill[data-issue] { gap: .25rem; }
   .feed-top { display: contents; }
   .issue-bar { padding: .35rem 1rem .6rem; }
   .issue-tabs { flex-wrap: nowrap; margin-inline: -1rem; padding-inline: .25rem; overflow-x: auto; scrollbar-width: none; }

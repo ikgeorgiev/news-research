@@ -71,7 +71,7 @@ def active_preferred_links(query: Select) -> Select:
 
 
 def article_names_preferred(symbols: Iterable[str] | None = None):
-    """Correlated EXISTS: the article names any of these preferreds, or any at all."""
+    """Correlated EXISTS: the article names any of these preferreds, or is about preferreds at all."""
     query = active_preferred_links(select(1)).where(ArticlePreferred.article_id == Article.id)
     if symbols is not None:
         query = query.where(ArticlePreferred.symbol.in_(list(symbols)))

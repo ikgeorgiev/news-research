@@ -15,6 +15,7 @@ export type NewsItem = {
   alert_sent_at: string | null
   tickers: string[]
   preferreds?: string[]
+  about_preferreds?: boolean
   dedupe_group: string
 }
 

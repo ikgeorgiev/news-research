@@ -33,7 +33,7 @@ Choose **Excerpt** to read the saved summary. When another source is available, 
 
 Type a symbol, fund name, rate or maturity year in the symbol field. `GAB-K`, `gab pr k`, `GAB.PRK` and `5% series k` all find the same preferred. A fund that issued preferreds or notes shows them above its news. Select one to see its terms and the date of those terms. A dimmed symbol has matured or has no releases yet.
 
-**Preferreds** in the sidebar lists every release that names one, with its own unread count and alerts. Watchlists can mix funds and series. Select a symbol under a headline to filter by it, and again to show everything.
+**Preferreds** in the sidebar lists every release that names one, or whose headline is about a fund's preferreds or notes in general. It has its own unread count and alerts. Watchlists can mix funds and series. Select a symbol under a headline to filter by it, and again to show everything.
 
 ### Updating
 
@@ -120,7 +120,7 @@ docker compose --profile monitoring up -d --no-deps prometheus grafana
 - `GET /api/v1/sources/status` — active sources, polling problems and counts of held article checks
 - `GET /api/v1/tickers` — list active tickers (`?q=` prefix search)
 - `GET /api/v1/preferreds` — preferreds and notes of active funds, with terms, their date and the number of releases naming each
-- `GET /api/v1/news` — cursor-paginated articles (`sort=published` or `sort=received`, `ticker` for funds and preferreds, `preferreds=true` for releases naming any preferred, `provider`, `source`, `q`, `from`, `to`, `include_unmapped`, `include_unmapped_from_provider`)
+- `GET /api/v1/news` — cursor-paginated articles (`sort=published` or `sort=received`, `ticker` for funds and preferreds, `preferreds=true` for releases about preferreds or notes, `provider`, `source`, `q`, `from`, `to`, `include_unmapped`, `include_unmapped_from_provider`)
 - `GET /api/v1/news/ids` — the same filters and order, returning article IDs and read keys (`limit`, `cursor`)
 - `GET /api/v1/news/{id}` — single article detail
 - `GET /api/v1/news/{id}/body` — validated database-archived reader body (never fetches upstream)

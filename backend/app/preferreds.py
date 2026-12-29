@@ -30,7 +30,7 @@ KINDS = frozenset({"preferred", "convertible", "note"})
 SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.\-]{0,15}")
 SERIES = re.compile(r"[A-Z]|20\d\d")
 # Raise this when the matching rules change. Saved articles are then matched again.
-MATCHER_VERSION = 1
+MATCHER_VERSION = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +49,9 @@ class Preferred:
     @property
     def maturity_year(self) -> str | None:
         return self.maturity[:4] if self.maturity and self.maturity != "perpetual" else None
+
+    def had_matured(self, day: date) -> bool:
+        return self.maturity_year is not None and self.maturity < day.isoformat()
 
     @property
     def series_key(self) -> str | None:
@@ -74,7 +77,7 @@ class PreferredList:
         """Changes when saved articles of a fund need matching again. Call dates and par do not matter."""
         return {
             fund: sha256_str(repr((MATCHER_VERSION, [
-                (issue.symbol, issue.kind, issue.series_key, issue.coupon, issue.maturity_year) for issue in issues
+                (issue.symbol, issue.kind, issue.series_key, issue.coupon, issue.maturity) for issue in issues
             ])))
             for fund, issues in self.by_fund.items()
         }
@@ -198,6 +201,15 @@ _ONLY_PREFERRED = re.compile(
     r"|\bPreferred\s+(?:Stock\s+|Shares?\s+)?(?:Dividends?|Distributions?)\b"
     r"|\bPREFERRED\s+(?:STOCK\s+|SHARES?\s+)?(?:DIVIDENDS?|DISTRIBUTIONS?)\b"
 )
+# "Notes" is also a verb. Then it follows a name: "Pershing Square Holdings, Ltd. Notes Additional ...".
+_AFTER_NAME = "".join(
+    rf"(?<!\b{end} )" for end in ("Fund", "Trust", "Company", "Corporation", r"Corp\.", r"Inc\.", r"Ltd\.")
+)
+_HEADLINE = re.compile(rf"\bpreferreds?\b|{_AFTER_NAME}\bnotes\b", re.IGNORECASE)
+
+
+def _plain(text: str) -> str:
+    return _SPACE.sub(" ", unicodedata.normalize("NFKC", text).translate(_DASHES))
 
 
 @lru_cache(maxsize=512)
@@ -249,7 +261,7 @@ def _only(issues: Iterable[Preferred]) -> set[str]:
     return symbols if len(symbols) == 1 else set()
 
 
-def _named_by_terms(text: str, issues: list[Preferred]) -> set[str]:
+def _named_by_terms(text: str, issues: list[Preferred], published: date) -> set[str]:
     found: set[str] = set()
     for match in _SERIES.finditer(text):
         line_start = text.rfind("\n", 0, match.start()) + 1
@@ -275,7 +287,7 @@ def _named_by_terms(text: str, issues: list[Preferred]) -> set[str]:
             and match["due"] in (None, issue.maturity_year)
         )
     preferreds = [issue for issue in issues if issue.kind != "note"]
-    if len(preferreds) == 1 and not found:
+    if len(preferreds) == 1 and not found and not preferreds[0].had_matured(published):
         for match in _ONLY_PREFERRED.finditer(text):
             # "holders of its 8.00% Series C Preferred" is about a series that is not listed.
             if not re.search(r"(?i:\bseries\b)|%", text[max(0, match.start() - 30):match.end() + 25]):
@@ -283,8 +295,13 @@ def _named_by_terms(text: str, issues: list[Preferred]) -> set[str]:
     return found
 
 
-def match_preferreds(text: str, funds: Mapping[str, tuple[Preferred, ...]]) -> set[str]:
+def match_preferreds(text: str, funds: Mapping[str, tuple[Preferred, ...]], published: date) -> set[str]:
     """Symbols of the given funds' preferreds and notes that the text names."""
-    text = _SPACE.sub(" ", unicodedata.normalize("NFKC", text).translate(_DASHES))
+    text = _plain(text)
     issues = [issue for fund_issues in funds.values() for issue in fund_issues]
-    return _named_by_symbol(text, funds) | _named_by_terms(text, issues)
+    return _named_by_symbol(text, funds) | _named_by_terms(text, issues, published)
+
+
+def is_about_preferreds(title: str) -> bool:
+    """Whether a headline is about preferreds or notes, even if it does not say which."""
+    return _HEADLINE.search(_plain(title)) is not None

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import date
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,25 +11,27 @@ import feedparser
 import pytest
 
 from app import preferreds
-from app.preferreds import get_preferreds, match_preferreds, read_preferreds
+from app.preferreds import get_preferreds, is_about_preferreds, match_preferreds, read_preferreds
 from app.utils import clean_summary_text
 
 DATA = Path(__file__).parents[2] / "data"
 FIXTURES = Path(__file__).with_name("fixtures")
 
 
-def named(text: str, *funds: str) -> set[str]:
+def named(text: str, *funds: str, published: str = "2026-09-02") -> set[str]:
     listed = get_preferreds()
-    return match_preferreds(text, {fund: listed.by_fund[fund] for fund in funds})
+    return match_preferreds(text, {fund: listed.by_fund[fund] for fund in funds}, date.fromisoformat(published))
 
 
 def test_tracked_list_belongs_to_the_followed_funds():
     listed = read_preferreds(DATA / preferreds.FILE_NAME)
     with (DATA / "cef_tickers.csv").open(encoding="utf-8-sig", newline="") as handle:
-        funds = {row["ticker"] for row in csv.DictReader(handle)}
+        names = {row["ticker"]: row["fund_name"] for row in csv.DictReader(handle)}
     assert listed.issues
-    assert set(listed.by_fund) <= funds
-    assert not set(listed.by_symbol) & funds
+    assert set(listed.by_fund) <= names.keys()
+    assert not set(listed.by_symbol) & names.keys()
+    # A fund called "Preferred Income" would put each of its releases in the Preferreds view.
+    assert not [fund for fund in listed.by_fund if is_about_preferreds(names[fund])]
     assert len({issue.terms_as_of for issue in listed.issues}) == 1
 
 
@@ -81,6 +84,26 @@ def test_tracked_list_belongs_to_the_followed_funds():
 ])
 def test_only_the_named_series_match(funds, text, expected):
     assert named(text, *funds.split()) == set(expected.split())
+
+
+@pytest.mark.parametrize(("published", "assumed"), [("2026-10-30", {"EICA"}), ("2026-10-31", set())])
+def test_a_matured_preferred_has_to_be_named(published, assumed):
+    assert named("Announces Common and Preferred Distributions", "EIC", published=published) == assumed
+    assert named("redeemed its 5.00% Series A Term Preferred Shares", "EIC", published=published) == {"EICA"}
+
+
+@pytest.mark.parametrize(("title", "expected"), [
+    ("RiverNorth Opportunities Fund, Inc. Announces Preferred Dividends", True),
+    ("General American Investors CEO Priest Buys Nearly $100k in Preferred Stock", True),
+    ("Oxford Lane Capital Corp. Prices Public Offering of 8.00% Notes Due 2032", True),
+    ("ELLINGTON CREDIT COMPANY PRICES OFFERING OF UNSECURED NOTES", True),
+    ("The Gabelli Equity Trust Declares Distribution", False),
+    # Here "Notes" is what the company does.
+    ("Pershing Square Holdings, Ltd. Notes Additional Quarterly Communications", False),
+    ("CARLYLE CREDIT INCOME FUND NOTES CHANGE OF AUDITOR", False),
+])
+def test_headlines_about_preferreds_or_notes(title, expected):
+    assert is_about_preferreds(title) is expected
 
 
 def test_names_do_not_join_across_lines():
@@ -162,3 +185,8 @@ def test_only_changes_that_affect_matching_change_a_fingerprint(tmp_path):
     same = read_preferreds(write_list(tmp_path, GAB_K.replace("2024-12-16", "anytime").replace(",25,", ",50,")))
     assert same.fingerprints == before
     assert read_preferreds(write_list(tmp_path, GAB_K.replace(",5,", ",5.1,"))).fingerprints != before
+    january, june = (
+        read_preferreds(write_list(tmp_path, GAB_K.replace("perpetual", day))).fingerprints
+        for day in ("2030-01-31", "2030-06-30")
+    )
+    assert january != june

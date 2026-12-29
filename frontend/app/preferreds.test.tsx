@@ -28,14 +28,15 @@ const issues = [
 const tickers: TickerItem[] = [["ADX", "Adams Diversified"], ["GAB", "Gabelli Equity"], ["TY", "Tri-Continental"]]
   .map(([symbol, fund_name]) => ({ symbol, fund_name, sponsor: null, active: true }))
 
-const makeRelease = (id: number, title: string, funds: string[], preferreds: string[]): NewsItem => ({
-  id, title, tickers: funds, preferreds, read_key: `key-${id}`, url: `https://example.com/${id}`,
+const makeRelease = (id: number, title: string, funds: string[], preferreds: string[], about = true): NewsItem => ({
+  id, title, tickers: funds, preferreds, about_preferreds: about, read_key: `key-${id}`, url: `https://example.com/${id}`,
   source: "Business Wire", provider: "Business Wire", summary: "Details", dedupe_group: `group-${id}`,
   published_at: "2026-12-29T06:00:00Z", first_seen_at: "2026-12-29T06:01:00Z", alert_sent_at: null,
 })
 const releases = [
   makeRelease(1, "Funds declare preferred distributions", ["ADX", "GAB", "TY"], ["GAB-K", "TY-"]),
-  makeRelease(2, "ADX declares a distribution", ["ADX"], []),
+  makeRelease(2, "ADX declares a distribution", ["ADX"], [], false),
+  makeRelease(3, "TY announces preferred dividends", ["TY"], []),
 ]
 
 const finder = () => screen.getByRole("combobox", { name: "Filter by symbol" })
@@ -48,7 +49,7 @@ const newsRow = async (index = 0) =>
 async function openPage() {
   render(<Page />)
   const row = await newsRow()
-  await within(row).findByRole("button", { name: /5\.00%$/, description: /GAB-K/ })
+  await within(row).findByRole("button", { name: "GAB-K", description: /5\.00% Series K/ })
 }
 
 async function chooseSymbol(text: string) {
@@ -65,12 +66,12 @@ describe("fund preferreds", () => {
     vi.stubGlobal("EventSource", class { addEventListener = vi.fn(); close = vi.fn() })
     mockedApi.fetchTickers.mockResolvedValue({ items: tickers, total: tickers.length })
     mockedApi.fetchPreferreds.mockResolvedValue({ items: issues })
-    mockedApi.fetchNewsIds.mockResolvedValue({ ids: [1], read_keys: ["key-1"], next_cursor: null })
+    mockedApi.fetchNewsIds.mockResolvedValue({ ids: [1, 3], read_keys: ["key-1", "key-3"], next_cursor: null })
     mockedApi.fetchNews.mockImplementation(async filters => {
       const items = releases.filter(item => matchesNewsFilters(item, filters))
       return {
         items, next_cursor: null, meta: { count: items.length, limit: 40, sort: "latest" },
-        global_summary: { total: 2, tracked_ids: [1, 2], tracked_read_keys: ["key-1", "key-2"], tracked_limit: 100 },
+        global_summary: { total: 3, tracked_ids: [1, 2, 3], tracked_read_keys: ["key-1", "key-2", "key-3"], tracked_limit: 100 },
       }
     })
   })
@@ -98,7 +99,7 @@ describe("fund preferreds", () => {
   it("shows each series after its fund and filters on click without opening the row", async () => {
     await openPage()
     const groups = Array.from((await newsRow()).querySelectorAll(".ticker-group"), group => group.textContent)
-    expect(groups).toEqual(["ADX", "GABGAB-K5.00%", "TYTY-5.00%"])
+    expect(groups).toEqual(["ADX", "GABGAB-K", "TYTY-"])
 
     const pill = async () => within(await newsRow()).getByRole("button", { name: /^TY-/ })
     expect((await pill()).title).toBe("TY- 5.00% Preferred\nPreferred\n$50 par\nCallable anytime\nPerpetual")
@@ -112,16 +113,17 @@ describe("fund preferreds", () => {
     expect(finder()).toHaveValue("")
   })
 
-  it("has a view with only the news that names a preferred", async () => {
+  it("has a view with only the news about preferreds", async () => {
     await openPage()
     const view = screen.getByRole("button", { name: "Preferreds" })
     const row = view.closest(".watchlist-item")!
-    await waitFor(() => expect(row.querySelector(".unread-badge")).toHaveTextContent(/^1$/))
+    await waitFor(() => expect(row.querySelector(".unread-badge")).toHaveTextContent(/^2$/))
 
     fireEvent.click(view)
     await waitFor(() => expect(screen.queryByRole("link", { name: releases[1].title })).not.toBeInTheDocument())
     expect(lastNewsRequest()).toMatchObject({ preferreds: true, tickers: undefined, includeUnmappedFromProvider: undefined })
     expect(await newsRow()).toBeInTheDocument()
+    expect((await newsRow(2)).querySelector(".ticker-rack")).toHaveTextContent(/^TY$/)
 
     fireEvent.click(finder())
     expect(options()).toEqual(["GAB", "GAB-G", "GAB-K", "TY", "TY-"])
@@ -166,7 +168,7 @@ describe("fund preferreds", () => {
     await openPage()
     fireEvent.click(within(await newsRow()).getByRole("button", { name: /^Read in app:/ }))
     const symbols = Array.from(screen.getByRole("dialog").querySelectorAll(".reader-tickers > span"), item => item.textContent)
-    expect(symbols).toEqual(["ADX", "GAB", "GAB-K5.00% Series K", "TY", "TY-5.00% Preferred"])
+    expect(symbols).toEqual(["ADX", "GAB", "GAB-K", "TY", "TY-"])
   })
 
   it("keeps funds and symbols usable when the preferred list cannot load", async () => {
@@ -194,14 +196,15 @@ it("loads the list again when releases arrive and keeps the last one if that fai
 })
 
 it("matches saved news to preferreds the way the server does", () => {
-  const [named, other] = releases
+  const [named, other, general] = releases
   expect(matchesNewsFilters(named, { tickers: ["GAB-K"] })).toBe(true)
   expect(matchesNewsFilters(other, { tickers: ["GAB-K"] })).toBe(false)
   expect(matchesNewsFilters(other, { tickers: ["GAB-K", "ADX"] })).toBe(true)
   expect(matchesNewsFilters(named, { preferreds: true })).toBe(true)
   expect(matchesNewsFilters(other, { preferreds: true })).toBe(false)
   expect(matchesNewsFilters(named, { q: "gab-k" })).toBe(true)
-  expect(matchesNewsFilters({ ...other, preferreds: undefined }, { preferreds: true })).toBe(false)
+  expect(matchesNewsFilters(general, { preferreds: true })).toBe(true)
+  expect(matchesNewsFilters(general, { tickers: ["TY-"] })).toBe(false)
 })
 
 it("shows a preferred even when its fund is not on the release or not in the list", () => {

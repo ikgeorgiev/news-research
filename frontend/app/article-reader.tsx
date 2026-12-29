@@ -6,7 +6,6 @@ import { buildApiUrl } from "@/lib/api-base"
 import { ArticleBody, parseArticleBody } from "@/lib/article-body"
 import { articleLink, itemWireLink, readerLinks, stoppedCheck } from "@/lib/article-link"
 import { readableParagraphs, readableTable, readingMinutes } from "@/lib/article-layout"
-import { issueName } from "@/lib/preferreds"
 import { NewsItem } from "@/lib/types"
 
 import { groupSymbols, IssueIndex } from "./symbol-pills"
@@ -165,10 +164,9 @@ export function ArticleReader({ issues, item, onClose, openArticle }: Props) {
                 {link?.original && item.provider !== publisher && <span>Received via {item.provider}</span>}
               </div>
               <div className="reader-source-row">
-                <div className="reader-tickers">{groupSymbols(item, issues).flat().map(symbol => {
-                  const issue = issues?.get(symbol)
-                  return <span key={symbol} data-issue={issue && true}>{symbol}{issue && <small>{issueName(issue)}</small>}</span>
-                })}</div>
+                <div className="reader-tickers">{groupSymbols(item, issues).flat().map(symbol => (
+                  <span key={symbol} data-issue={item.preferreds?.includes(symbol) || undefined}>{symbol}</span>
+                ))}</div>
                 <div className="reader-links">
                   {links.map(source => (
                     <a className="reader-publisher-link" key={source.url} href={source.url}
