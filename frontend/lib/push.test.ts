@@ -105,6 +105,7 @@ describe("push notifications", () => {
     await expect(
       enablePushNotifications({
         include_all_news: true,
+        include_preferreds: false,
         watchlists: [],
       })
     ).rejects.toThrow("Push subscription upsert failed: 500")
@@ -129,6 +130,7 @@ describe("push notifications", () => {
     await expect(
       enablePushNotifications({
         include_all_news: false,
+        include_preferreds: false,
         watchlists: [],
       })
     ).rejects.toThrow("Push subscription upsert failed: 500")

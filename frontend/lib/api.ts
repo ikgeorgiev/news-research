@@ -1,9 +1,10 @@
-import { NewsIdsResponse, NewsResponse, NewsSort, SourceStatus, TickerResponse } from "./types"
+import { NewsIdsResponse, NewsResponse, NewsSort, PreferredItem, SourceStatus, TickerResponse } from "./types"
 import { buildApiUrl } from "./api-base"
 
 export type NewsFilterParams = {
   sort?: NewsSort
   tickers?: string[]
+  preferreds?: boolean
   provider?: string
   includeUnmappedFromProvider?: string
   q?: string
@@ -31,6 +32,7 @@ function buildNewsQueryString(params: NewsQueryParams & { includeGlobalSummary?:
   if (params.tickers && params.tickers.length > 0) {
     query.set("ticker", params.tickers.join(","))
   }
+  if (params.preferreds) query.set("preferreds", "true")
   if (params.provider) query.set("provider", params.provider)
   if (params.includeUnmappedFromProvider) {
     query.set("include_unmapped_from_provider", params.includeUnmappedFromProvider)
@@ -48,6 +50,14 @@ export async function fetchTickers(signal?: AbortSignal): Promise<TickerResponse
   const response = await fetch(buildApiUrl("/api/v1/tickers"), { signal, cache: "no-store" })
   if (!response.ok) {
     throw new Error(`Ticker request failed: ${response.status}`)
+  }
+  return response.json()
+}
+
+export async function fetchPreferreds(signal?: AbortSignal): Promise<{ items: PreferredItem[] }> {
+  const response = await fetch(buildApiUrl("/api/v1/preferreds"), { signal, cache: "no-store" })
+  if (!response.ok) {
+    throw new Error(`Preferred request failed: ${response.status}`)
   }
   return response.json()
 }

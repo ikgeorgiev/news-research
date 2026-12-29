@@ -11,6 +11,8 @@
   --accent-blue: #245bef;
   --accent-blue-hover: #1e53e5;
   --accent-text: #91b9ff;
+  --issue: #cfbaff; /* Preferreds and notes, next to blue for funds */
+  --issue-border: #6b57a3;
   --live: #65d8b0;
   --warning: #fac67c;
 
@@ -124,10 +126,10 @@ body {
   border-left-color: var(--accent-blue);
 }
 
-.all-news-item {
+.main-views { margin-bottom: 1rem; }
+.main-view-item {
   font-weight: 700;
   font-size: 1.1rem;
-  margin-bottom: 1rem;
 }
 
 .watchlist-item-actions {
@@ -150,6 +152,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  padding-right: 1.25rem;
 }
 
 .watchlist-empty-state {
@@ -170,25 +173,45 @@ body {
   margin-bottom: 0.5rem;
 }
 
-.ticker-selector {
-  max-height: 150px;
-  overflow-y: auto;
-  margin-bottom: 0.5rem;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  padding: 4px;
-}
-
-.ticker-selector-option {
-  display: block;
-  font-size: 0.85rem;
+/* Symbols to choose from: funds, each followed by its preferreds and notes. */
+.symbol-options { overflow: hidden; background: var(--bg-panel); border: 1px solid #384256; border-radius: 8px; }
+.symbol-options ul { position: relative; margin: 0; padding: 4px 0; list-style: none; overflow-y: auto; overscroll-behavior: contain; }
+.symbol-options p { margin: 0; padding: .8rem; color: var(--text-secondary); font-size: .82rem; }
+.symbol-option {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: .6rem;
+  padding: .42rem .8rem;
+  font-size: .82rem;
   cursor: pointer;
-  padding: 2px 0;
 }
+.symbol-option-code { flex: none; min-width: 3.4rem; color: var(--text-solid); font-weight: 600; }
+.symbol-option-name { flex: 1; overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.symbol-option-note { flex: none; color: var(--text-secondary); font-size: .75rem; }
+.symbol-option[data-issue] { padding-left: 1.7rem; }
+.symbol-option[data-issue]::before { content: ""; position: absolute; inset: 0 auto 0 1.05rem; border-left: 1px solid var(--issue-border); }
+.symbol-option[data-issue] .symbol-option-code { color: var(--issue); }
+.symbol-option:hover { background: var(--bg-hover); }
+.symbol-option[data-active] { background: var(--bg-input); }
+.symbol-option[aria-selected="true"] { box-shadow: inset 3px 0 var(--accent-blue); }
 
-.ticker-selector-checkbox {
-  margin-right: 6px;
-}
+.symbol-finder { position: relative; width: 150px; }
+.symbol-finder input { width: 100%; min-height: 36px; padding-right: 1.9rem; background-color: var(--bg-panel); text-overflow: ellipsis; }
+.symbol-finder input::placeholder { color: var(--text-primary); opacity: 1; }
+.symbol-finder[data-open="true"] input::placeholder { color: var(--text-secondary); }
+.symbol-finder-arrow { position: absolute; top: 13px; right: .85rem; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; rotate: 45deg; pointer-events: none; }
+.symbol-finder-clear { position: absolute; inset: 1px 1px 1px auto; width: 34px; padding: 0; background: transparent; border: 0; color: var(--text-secondary); font-size: 1.15rem; line-height: 1; }
+.symbol-finder .symbol-options { position: absolute; z-index: 60; top: calc(100% + 5px); left: 0; width: 380px; box-shadow: 0 18px 50px #000b; }
+.symbol-finder .symbol-options ul { max-height: min(430px, 60vh); }
+
+.symbol-picker { margin-bottom: .5rem; }
+.symbol-picker .ticker-rack { gap: .3rem; margin-bottom: .5rem; }
+.symbol-picker .ticker-pill { gap: .35rem; }
+.symbol-picker .symbol-option { gap: .4rem; padding-right: .5rem; }
+.symbol-picker .symbol-option-name { white-space: normal; } /* Similar names must stay readable here. */
+.symbol-picker .symbol-options ul { max-height: 210px; }
+.symbol-picker .symbol-option[aria-selected="true"]::after { content: "✓"; color: var(--accent-text); font-weight: 700; }
 
 .watchlist-form-actions {
   display: flex;
@@ -236,7 +259,7 @@ body {
   flex-shrink: 0;
 }
 
-.filter-rack > select, .news-symbol-filter select, .news-search-form input {
+.filter-rack > select, .news-search-form input {
   min-height: 36px;
   background-color: var(--bg-panel);
 }
@@ -244,6 +267,7 @@ body {
 .filter-rack > select { cursor: pointer; }
 .filter-rack .status-warning { grid-column: 1 / -1; font-size: .82rem; }
 button:focus-visible, a:focus-visible { outline: 2px solid #8bb9ff; outline-offset: 3px; }
+.ticker-pill:focus-visible, .issue-tab:focus-visible { outline-offset: -2px; } /* Their rows cut off anything outside. */
 
 /* Live polling and saved article coverage are independent. */
 .source-trigger {
@@ -384,6 +408,31 @@ button:disabled {
   color: var(--text-secondary);
 }
 
+.feed-top { position: sticky; top: 0; z-index: 50; }
+
+/* A fund's preferreds and notes. */
+.issue-bar { padding: .5rem 1.5rem .7rem; background: var(--bg-panel); border-bottom: 1px solid var(--border-color); }
+.issue-tabs { position: relative; display: flex; flex-wrap: wrap; gap: 2px; margin-inline: -.75rem; }
+.issue-tab {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .1rem;
+  padding: .4rem .75rem;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 4px 4px 0 0;
+}
+.issue-tab[aria-pressed="true"] { background: var(--bg-hover); border-bottom-color: var(--accent-blue); }
+.issue-tab-symbol { color: var(--text-solid); font-weight: 700; }
+.issue-tab-name { color: var(--text-secondary); font-size: .78rem; font-weight: 400; font-variant-numeric: tabular-nums; }
+.issue-tab[data-issue] .issue-tab-symbol { color: var(--issue); }
+.issue-tab[data-quiet][aria-pressed="false"] > span { color: #7f8a9c; }
+.issue-terms { display: flex; flex-wrap: wrap; gap: .15rem 1.15rem; margin: .55rem 0 0; color: var(--text-secondary); font-size: .82rem; }
+.issue-terms strong { color: var(--text-primary); font-weight: 600; }
+
 /* New articles banner */
 .new-articles-banner {
   width: 100%;
@@ -460,6 +509,13 @@ button:disabled {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.8rem;
+}
+
+/* Symbols wrap beside the source, so the time keeps its place on the right. */
+@media (min-width: 901px) {
+  .feed-row .metadata-row { align-items: baseline; }
+  .feed-row .source-and-tickers { flex: 1 1 15rem; flex-wrap: nowrap; align-items: baseline; }
+  .feed-row .ticker-rack { flex: 1; }
 }
 
 .feed-row .stamp {
@@ -584,6 +640,8 @@ button:disabled {
 .reader-source-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-top: 22px; }
 .reader-tickers { display: flex; flex: 1; flex-wrap: wrap; gap: 5px; min-width: 100px; }
 .reader-tickers span { border: 1px solid var(--rule); border-radius: 3px; padding: 3px 7px; font-size: 11px; font-weight: 600; line-height: 1.4; }
+.reader-tickers span[data-issue] { border-color: var(--link); color: var(--link); }
+.reader-tickers small { margin-left: 6px; font-size: inherit; font-weight: 400; }
 .reader-publisher-link { flex: none; padding: 8px 12px; border: 1px solid var(--link); border-radius: 4px; color: var(--link); text-decoration: none; font-size: 12px; font-weight: 600; }
 .reader-publisher-link:hover { background: var(--wash); }
 .reader-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -664,9 +722,10 @@ button:disabled {
 
 .ticker-rack {
   display: flex;
-  gap: 0.5rem;
+  gap: .35rem .6rem;
   flex-wrap: wrap;
 }
+.ticker-group { display: inline-flex; flex-wrap: wrap; gap: .35rem .25rem; }
 
 .ticker-pill {
   color: rgba(191, 219, 254, 0.95);
@@ -684,6 +743,12 @@ button:disabled {
   line-height: 1;
   height: 18px;
 }
+.ticker-pill:is(button):hover:not(:disabled) { background: rgba(30, 64, 175, .5); border-color: var(--accent-text); }
+.ticker-pill[data-issue] { gap: .35rem; background: transparent; border-color: var(--issue-border); color: var(--issue); }
+.ticker-pill[data-issue]:is(button):hover:not(:disabled) { background: #6b57a34d; border-color: var(--issue); }
+.ticker-pill[aria-pressed="true"] { background: rgba(36, 91, 239, .45); border-color: var(--accent-text); color: var(--text-solid); }
+.ticker-pill[data-issue][aria-pressed="true"] { background: #6b57a380; border-color: var(--issue); }
+.ticker-pill-rate { font-weight: 400; letter-spacing: 0; opacity: .85; }
 
 .icon-button {
   background: transparent;
@@ -914,25 +979,38 @@ button:disabled {
   .source-trigger { flex-wrap: wrap; }
   .status-strip { flex-wrap: wrap; gap: .5rem; }
   .news-symbol-filter { flex-wrap: wrap; }
+  .symbol-finder { width: 100%; }
 }
 
 @media (max-width: 900px) {
   .deck-root { display: flex; flex-direction: column; height: 100dvh; }
   .mobile-navigation-bar { display: flex; flex-shrink: 0; justify-content: space-between; align-items: center; gap: 1rem; padding: .65rem 1rem; background: var(--bg-panel); border-bottom: 1px solid var(--border-color); }
-  .mobile-navigation-bar > span { font-weight: 700; color: var(--text-solid); letter-spacing: -.02em; }
-  .mobile-navigation-bar button { min-height: 36px; background: transparent; font-size: .8rem; }
+  .mobile-navigation-bar > span { display: flex; align-items: baseline; gap: .6rem; min-width: 0; font-weight: 700; color: var(--text-solid); letter-spacing: -.02em; white-space: nowrap; }
+  .mobile-navigation-bar small { overflow: hidden; color: var(--accent-text); font-size: .85rem; font-weight: 600; letter-spacing: 0; text-overflow: ellipsis; }
+  .mobile-navigation-bar button { flex: none; min-height: 36px; background: transparent; font-size: .8rem; }
   .watchlist-navigation { display: none; flex-shrink: 0; max-height: 42dvh; overflow-y: auto; border-bottom: 1px solid var(--border-color); }
   .watchlist-navigation[data-open="true"] { display: flex; }
+  .watchlist-navigation:has(.create-watchlist-form) { max-height: calc(100dvh - 58px); }
   .watchlist-navigation .sidebar { padding: .7rem 0; border-right: none; }
   .watchlist-navigation .brand-header { display: none; }
-  .watchlist-navigation .all-news-item { margin-bottom: .5rem; }
+  .main-views { margin-bottom: .5rem; }
+  input { font-size: 16px; } /* iOS zooms the page in when a smaller field is tapped. */
+  input::placeholder { font-size: .85rem; }
   .main-content { flex: 1; height: auto; }
   .filter-rack { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .45rem; padding: .65rem 1rem; }
   .filter-rack select, .source-trigger { padding-inline: .4rem; font-size: .81rem; }
   .source-trigger { flex-wrap: wrap; }
   .news-search-form { grid-column: 1 / -1; }
   .news-search-form input { flex: 1; width: auto; }
-  .news-symbol-filter, .news-symbol-filter select, .filter-rack > select { min-width: 0; width: 100%; }
+  .news-symbol-filter, .symbol-finder, .filter-rack > select { min-width: 0; width: 100%; }
+  .symbol-finder .symbol-options { width: calc(100vw - 2rem); }
+  .symbol-finder .symbol-options ul { max-height: 320px; }
+  .symbol-option { padding-block: .6rem; }
+  .ticker-pill { height: 24px; font-size: .7rem; letter-spacing: 0; }
+  .ticker-pill[data-issue] { gap: .25rem; }
+  .feed-top { display: contents; }
+  .issue-bar { padding: .35rem 1rem .6rem; }
+  .issue-tabs { flex-wrap: nowrap; margin-inline: -1rem; padding-inline: .25rem; overflow-x: auto; scrollbar-width: none; }
   .news-symbol-filter { flex-wrap: wrap; }
   .status-strip { flex-wrap: wrap; gap: .65rem; padding: .6rem 1rem; }
   .status-actions { flex-wrap: wrap; gap: .5rem; width: 100%; }
@@ -955,4 +1033,5 @@ button:disabled {
   .mobile-navigation-bar, .filter-rack, .status-strip { padding-block: .35rem; }
   .main-content { overflow-y: auto; }
   .feed-container { flex: 1 0 160px; }
+  .feed-top { display: contents; }
 }

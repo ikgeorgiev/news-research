@@ -15,6 +15,7 @@ vi.mock("@/lib/push", () => ({
 }))
 
 const mockedPushApi = vi.mocked(pushApi)
+const NO_WATCHLISTS: Watchlist[] = []
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -213,6 +214,7 @@ describe("usePushSubscription", () => {
     await waitFor(() =>
         expect(mockedPushApi.syncPushScopes).toHaveBeenCalledWith({
           include_all_news: false,
+          include_preferreds: false,
           watchlists: [
             {
               id: "wl-1",
@@ -225,6 +227,25 @@ describe("usePushSubscription", () => {
     )
     expect(result.current.isPushScopeEnabled("wl-1")).toBe(true)
     expect(localStorage.getItem("alertWatchlistIds")).toBe(JSON.stringify(["wl-1"]))
+  })
+
+  it("alerts on preferreds only when asked, and remembers the choice", async () => {
+    mockedPushApi.isPushSupported.mockReturnValue(true)
+    mockedPushApi.getPushStatus.mockResolvedValue({ supported: true, subscribed: true })
+    const start = () => renderHook(() => usePushSubscription({ customWatchlists: NO_WATCHLISTS, mounted: true }))
+    const scopes = (include_preferreds: boolean) => ({ include_all_news: true, include_preferreds, watchlists: [] })
+
+    const { result, unmount } = start()
+    await waitFor(() => expect(mockedPushApi.syncPushScopes).toHaveBeenLastCalledWith(scopes(false)))
+    expect(result.current.isPushScopeEnabled("preferreds")).toBe(false)
+
+    act(() => result.current.togglePushScope("preferreds"))
+    await waitFor(() => expect(mockedPushApi.syncPushScopes).toHaveBeenLastCalledWith(scopes(true)))
+    expect(result.current.activePushScopeNames).toEqual(["All News", "Preferreds"])
+
+    unmount()
+    const { result: reopened } = start()
+    await waitFor(() => expect(reopened.current.isPushScopeEnabled("preferreds")).toBe(true))
   })
 
   it("serializes scope writes and coalesces rapid changes to the latest scopes", async () => {
@@ -272,6 +293,7 @@ describe("usePushSubscription", () => {
     await waitFor(() => expect(mockedPushApi.syncPushScopes).toHaveBeenCalledTimes(2))
     expect(mockedPushApi.syncPushScopes).toHaveBeenLastCalledWith({
       include_all_news: true,
+      include_preferreds: false,
       watchlists: [
         {
           id: "wl-1",
@@ -630,6 +652,7 @@ describe("usePushSubscription", () => {
     await waitFor(() =>
       expect(mockedPushApi.syncPushScopes).toHaveBeenCalledWith({
         include_all_news: true,
+        include_preferreds: false,
         watchlists: [
           {
             id: "wl-1",

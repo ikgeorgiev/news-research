@@ -1,14 +1,18 @@
 "use client"
 
 import { usePageController } from "./use-page-controller"
+import { IssueBar } from "./issue-bar"
 import { NewsFeedSection } from "./news-feed-section"
 import { BellIcon } from "./page-icons"
 import { ResponsiveNavigation } from "./responsive-navigation"
 import { SourceMonitor } from "./source-monitor"
+import { SymbolFinder } from "./symbol-finder"
 
 export default function Page() {
   const controller = usePageController()
-  const { filters, newsFeed, preferences, push, sidebar, triggerRefresh } = controller
+  const { filters, newsFeed, preferences, push, sidebar, symbols, triggerRefresh } = controller
+  const { onlyPreferreds, selectedGroup, selectedIssue } = symbols
+  const unnamedIssue = selectedIssue?.article_count === 0 ? selectedIssue : undefined
 
   return (
     <div className="deck-root">
@@ -28,15 +32,14 @@ export default function Page() {
           </form>
 
           <div className="news-symbol-filter">
-            <select aria-label="Filter by symbol" value={filters.ticker} onChange={(event) => filters.setTicker(event.target.value)}>
-              <option value="">All symbols</option>
-              {newsFeed.tickers.map((item) => (
-                <option key={item.symbol} value={item.symbol}>{item.symbol}</option>
-              ))}
-            </select>
-            {newsFeed.tickerError && (
+            <SymbolFinder groups={symbols.groups} value={filters.ticker} onChange={filters.setTicker} />
+            {newsFeed.tickerError ? (
               <span className="ticker-error" title={newsFeed.tickerError}>
                 Ticker list unavailable
+              </span>
+            ) : symbols.error && !symbols.issueBySymbol.size && (
+              <span className="ticker-error" title={symbols.error}>
+                Preferred list unavailable
               </span>
             )}
           </div>
@@ -150,8 +153,15 @@ export default function Page() {
         </section>
 
         <NewsFeedSection
+          emptyState={unnamedIssue && <>
+            <p className="feed-empty-title">No release names {unnamedIssue.symbol} yet</p>
+            <button type="button" onClick={() => filters.setTicker(unnamedIssue.fund)}>
+              Show {onlyPreferreds ? `all ${unnamedIssue.fund} preferreds` : `all ${unnamedIssue.fund} news`}
+            </button>
+          </>}
           expandedIds={preferences.expandedIds}
           feedContainerRef={newsFeed.feedContainerRef}
+          issues={symbols.issueBySymbol}
           items={newsFeed.items}
           loadMore={newsFeed.loadMore}
           loadPendingArticles={newsFeed.loadPendingArticles}
@@ -160,13 +170,24 @@ export default function Page() {
           markAsRead={preferences.markAsRead}
           markAsReadAndOpen={preferences.markAsReadAndOpen}
           nextCursor={newsFeed.nextCursor}
+          onSelectSymbol={symbols.toggle}
           pendingNewItems={newsFeed.pendingNewItems}
           readKeys={preferences.readKeys}
+          selectedSymbol={filters.ticker}
           sort={newsFeed.sort}
           toggleRead={preferences.toggleRead}
           toggleSummary={preferences.toggleSummary}
           viewMode={preferences.viewMode}
-        />
+        >
+          {selectedGroup && (
+            <IssueBar
+              allLabel={onlyPreferreds ? "All preferreds" : "All news"}
+              group={selectedGroup}
+              selected={filters.ticker}
+              onSelect={filters.setTicker}
+            />
+          )}
+        </NewsFeedSection>
       </main>
     </div>
   )

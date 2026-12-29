@@ -12,6 +12,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...actual,
     fetchNews: vi.fn(),
     fetchNewsIds: vi.fn(),
+    fetchPreferreds: vi.fn(() => Promise.resolve({ items: [] })),
     fetchSourceStatus: vi.fn(() => Promise.resolve({ problems: [], sources: [], coverage: [] })),
     fetchTickers: vi.fn(),
   }
@@ -19,7 +20,6 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 vi.mock("@/hooks/usePushSubscription", () => ({
   usePushSubscription: vi.fn(() => ({
-    alertIncludeAllNews: true,
     activePushScopeCount: 0,
     activePushScopeNames: [],
     isPushScopeEnabled: vi.fn(() => false),
@@ -141,6 +141,13 @@ function matchNewsIdsForReadQuery(params: {
   })
 }
 
+async function chooseSymbol(symbol: string) {
+  const finder = screen.getByRole("combobox", { name: "Filter by symbol" })
+  fireEvent.change(finder, { target: { value: symbol } })
+  await screen.findByRole("option", { name: symbol })
+  fireEvent.keyDown(finder, { key: "Enter" })
+}
+
 type ReadQueryMockParams = Parameters<typeof matchNewsIdsForReadQuery>[0]
 
 describe("Page refresh requests", () => {
@@ -150,7 +157,6 @@ describe("Page refresh requests", () => {
     vi.clearAllMocks()
 
     mockedPushSubscriptionHook.usePushSubscription.mockReturnValue({
-      alertIncludeAllNews: true,
       activePushScopeCount: 0,
       activePushScopeNames: [],
       isPushScopeEnabled: vi.fn(() => false),
@@ -241,7 +247,6 @@ describe("Page refresh requests", () => {
 
   it("shows a push scope synchronization failure while push remains enabled", async () => {
     mockedPushSubscriptionHook.usePushSubscription.mockReturnValue({
-      alertIncludeAllNews: true,
       activePushScopeCount: 1,
       activePushScopeNames: ["All News"],
       isPushScopeEnabled: vi.fn(() => true),
@@ -300,9 +305,7 @@ describe("Page refresh requests", () => {
     expect(await screen.findByText("Error: new query failed")).toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "Old query article" })).not.toBeInTheDocument()
 
-    const loadMoreButton = screen.getByRole("button", { name: "End of results" })
-    expect(loadMoreButton).toBeDisabled()
-    fireEvent.click(loadMoreButton)
+    expect(screen.queryByRole("button", { name: /Load More|End of results/ })).not.toBeInTheDocument()
     expect(mockedApi.fetchNews).toHaveBeenCalledTimes(2)
   })
 
@@ -602,8 +605,7 @@ describe("Page refresh requests", () => {
       )
     )
 
-    const tickerSelect = screen.getAllByRole("combobox")[0]
-    fireEvent.change(tickerSelect, { target: { value: "GOF" } })
+    await chooseSymbol("GOF")
 
     await waitFor(() =>
       expect(mockedApi.fetchNews).toHaveBeenLastCalledWith(
@@ -695,9 +697,7 @@ describe("Page refresh requests", () => {
       )
     )
 
-    fireEvent.change(screen.getAllByRole("combobox")[0], {
-      target: { value: "GOF" },
-    })
+    await chooseSymbol("GOF")
 
     await waitFor(() =>
       expect(mockedApi.fetchNews).toHaveBeenLastCalledWith(
@@ -712,7 +712,7 @@ describe("Page refresh requests", () => {
       )
     )
 
-    fireEvent.contextMenu(screen.getByText("Ticker Watchlist"))
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Ticker Watchlist" }))
     await waitFor(() => expect(screen.getByText("Mark All Items as Read")).toBeInTheDocument())
     fireEvent.click(screen.getByText("Mark All Items as Read"))
 
@@ -780,9 +780,7 @@ describe("Page refresh requests", () => {
     render(<Page />)
 
     await waitFor(() => expect(screen.getByText("All News")).toBeInTheDocument())
-    fireEvent.change(screen.getAllByRole("combobox")[0], {
-      target: { value: "GOF" },
-    })
+    await chooseSymbol("GOF")
     fireEvent.change(screen.getAllByRole("combobox")[1], {
       target: { value: "Yahoo Finance" },
     })
@@ -1110,7 +1108,7 @@ describe("Page refresh requests", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
-    await waitFor(() => expect(screen.getByText("BW Specials")).toBeInTheDocument())
+    expect(await screen.findByRole("button", { name: "BW Specials" })).toHaveAttribute("aria-current", "true")
     await waitFor(() =>
       expect(mockedApi.fetchNews).toHaveBeenLastCalledWith(
         expect.objectContaining({

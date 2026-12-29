@@ -2,6 +2,7 @@ import type { NewsFilterParams } from "@/lib/api"
 import { NewsItem } from "@/lib/types"
 
 const GENERAL_NEWS_PROVIDER = "Business Wire"
+export const PREFERREDS_VIEW = "preferreds"
 
 export const STATIC_PROVIDER_OPTIONS = [
   "Yahoo Finance",
@@ -96,6 +97,7 @@ export function buildNewsFilters(
   )
   return {
     tickers: symbols,
+    preferreds: watchlistId === PREFERREDS_VIEW || undefined,
     provider: source,
     q: q?.trim() || undefined,
     includeUnmappedFromProvider: !symbols && allowGeneral ? GENERAL_NEWS_PROVIDER : undefined,
@@ -105,15 +107,17 @@ export function buildNewsFilters(
 // Mirror the news and news/ids endpoints for local counts and offline read actions.
 export function matchesNewsFilters(item: NewsItem, filters: NewsFilterParams): boolean {
   const provider = item.provider.trim().toLowerCase()
+  const symbols = [...item.tickers, ...item.preferreds ?? []]
   if (filters.provider && provider !== filters.provider.toLowerCase()) return false
+  if (filters.preferreds && !item.preferreds?.length) return false
   if (filters.tickers?.length) {
-    if (!filters.tickers.some(ticker => item.tickers.includes(ticker))) return false
+    if (!filters.tickers.some(ticker => symbols.includes(ticker))) return false
   } else if (!item.tickers.length && provider !== filters.includeUnmappedFromProvider?.toLowerCase()) {
     return false
   }
   const query = filters.q?.toLowerCase()
   return !query || item.title.toLowerCase().includes(query)
-    || item.tickers.some(ticker => ticker.toLowerCase().includes(query))
+    || symbols.some(symbol => symbol.toLowerCase().includes(query))
 }
 
 export function createWatchlistId(): string {

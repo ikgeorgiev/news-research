@@ -11,7 +11,8 @@ export function ResponsiveNavigation({ sidebar }: { sidebar: WatchlistSidebarMod
   function close() { setOpen(false); toggle.current?.focus() }
   return <>
     <header className="mobile-navigation-bar">
-      <span>CEF News</span>
+      <span>CEF News{sidebar.activeWatchlistId !== "all" && sidebar.activeWatchlistName
+        && <>{" "}<small>{sidebar.activeWatchlistName}</small></>}</span>
       <button ref={toggle} aria-expanded={open} aria-controls="watchlist-navigation"
         onClick={() => setOpen(value => !value)}>{open ? "Close watchlists" : "Watchlists"}
         <span aria-hidden="true">{open ? " −" : " +"}</span>

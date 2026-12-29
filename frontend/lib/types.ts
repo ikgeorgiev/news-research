@@ -14,6 +14,7 @@ export type NewsItem = {
   first_seen_at: string
   alert_sent_at: string | null
   tickers: string[]
+  preferreds?: string[]
   dedupe_group: string
 }
 
@@ -74,6 +75,19 @@ export type TickerResponse = {
   total: number
 }
 
+export type PreferredItem = {
+  symbol: string
+  fund: string
+  kind: "preferred" | "convertible" | "note"
+  series: string | null
+  coupon: number | null
+  par: number
+  call: string | null // An ISO date, "anytime", "none", or null when unknown
+  maturity: string | null // An ISO date, "perpetual", or null when unknown
+  terms_as_of: string
+  article_count: number
+}
+
 export type Watchlist = {
   id: string
   name: string
@@ -103,6 +117,7 @@ export type PushWatchlistScope = {
 
 export type PushAlertScopes = {
   include_all_news: boolean
+  include_preferreds: boolean
   watchlists: PushWatchlistScope[]
 }
 
