@@ -206,8 +206,7 @@ except Exception as target_error:
     Write-Host "Starting backend on http://${BindHost}:$Port"
     $databaseName = $databaseUri.Path.TrimStart("/")
     Write-Host "Database target: $($databaseUri.Host):$($databaseUri.Port)/$databaseName (credentials omitted)"
-    # Keep test and migration edits from interrupting polling and SSE clients.
-    & $venvPython -m uvicorn app.main:app --reload --reload-dir app --host $BindHost --port $Port --timeout-graceful-shutdown 5
+    & $venvPython -m scripts.dev_server --host $BindHost --port $Port
 }
 finally {
     Pop-Location
