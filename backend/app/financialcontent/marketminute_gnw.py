@@ -1,4 +1,6 @@
-"""Read a GlobeNewswire release from its MarketMinute page."""
+"""Read a GlobeNewswire or ACCESS Newswire release from its MarketMinute page."""
+
+from urllib.parse import urlsplit
 
 from lxml import html
 
@@ -8,10 +10,10 @@ from app.financialcontent.structured_body import MAX_ARCHIVE_BYTES, text_of
 from app.reader_archive import precise_date
 
 
-def prepare(content, item, context):
+def read_article(content, item, route, wire):
     url, title = item["url"], item["title"]
-    if marketminute.article_url(url, marketminute.GNW_ROUTE) != url or len(content) > MAX_ARCHIVE_BYTES:
-        raise InvalidArticle("Unexpected MarketMinute GlobeNewswire article")
+    if marketminute.article_url(url, route) != url or len(content) > MAX_ARCHIVE_BYTES:
+        raise InvalidArticle("Unexpected MarketMinute article")
     root = html.fromstring(content, parser=html.HTMLParser(encoding="utf-8"))
     articles = root.xpath("//main//article[not(ancestor::article)]")
     scopes = (
@@ -21,11 +23,12 @@ def prepare(content, item, context):
         raise InvalidArticle("Missing or ambiguous MarketMinute release body")
     body, scope = articles[0], scopes[0]
     headings = scope.xpath(".//h1[@itemprop='headline']")
-    wires = scope.xpath(".//a[@href='/article/provider/gnwcq' and not(ancestor::article)]")
+    provider = urlsplit(marketminute.LISTINGS[route]).path
+    wires = scope.xpath(".//a[@href=$provider and not(ancestor::article)]", provider=provider)
     if (
         len(headings) != 1
         or gnw.normalized(text_of(headings[0])) != gnw.normalized(title)
-        or not any(gnw.normalized(text_of(w)) == "globenewswire" for w in wires)
+        or not any(gnw.normalized(text_of(w)) == wire for w in wires)
     ):
         raise InvalidArticle("MarketMinute headline or wire attribution differs")
     metadata = gnw.article_metadata(root, url)
@@ -36,4 +39,9 @@ def prepare(content, item, context):
     if not published or precise_date(metadata.get("datePublished")) != published:
         raise InvalidArticle("MarketMinute publication timestamps disagree")
     gnw.clean_body(body)
+    return published, body
+
+
+def prepare(content, item, context):
+    published, body = read_article(content, item, marketminute.GNW_ROUTE, "globenewswire")
     return gnw.prepare_body(body, item, published, item.get("issuer") or "", marketminute.GNW_LISTING, context)

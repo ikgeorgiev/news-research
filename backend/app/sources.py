@@ -32,10 +32,13 @@ POLICY_SCOPED_CONTEXT_REQUIRED = "scoped_context_required"
 MARKETMINUTE_BASE = "https://mtrustcompany.marketminute.com"
 MARKETMINUTE_NAME = "MarketMinute"
 GNW_ORIGIN = "https://www.globenewswire.com/"
+ACN_ORIGIN = "https://www.accessnewswire.com/"
 
 
 def has_republisher_attribution(provider: str, canonical_url: str) -> bool:
-    return provider == MARKETMINUTE_NAME or (provider == "FinancialContent" and canonical_url.startswith(GNW_ORIGIN))
+    return provider == MARKETMINUTE_NAME or (
+        provider == "FinancialContent" and canonical_url.startswith((GNW_ORIGIN, ACN_ORIGIN))
+    )
 
 SOURCE_POLICY: dict[str, str] = {
     "businesswire": POLICY_GENERAL_ALLOWED,

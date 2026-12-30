@@ -7,6 +7,7 @@ const cases = [
   ["bw:20261106529638:en", "https://www.businesswire.com/news/home/20261106529638/en/", "Business Wire"],
   ["gnw:3393802:en", "https://www.globenewswire.com/news-release/2026/11/02/3393802/16530/en/guggenheim.html", "GlobeNewswire"],
   ["prn:302926958", "https://www.prnewswire.com/news-releases/john-hancock-302926958.html", "PR Newswire"],
+  ["acn:1562884:en", "https://www.accessnewswire.com/newsroom/en/closed-end-funds-and-trusts/section-19a-notice-1562884", "ACCESS Newswire"],
 ]
 const body = (key: string, url: string) => ({ version: 1, article_id: 42, title: "Fund distributions",
   wire_key: key, source_url: url, original_url: url, published_at: "2026-11-02T21:15:00Z",

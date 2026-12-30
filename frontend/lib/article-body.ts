@@ -25,7 +25,7 @@ const span = (value: unknown): value is number => Number.isInteger(value) && Num
 export function parseArticleBody(value: unknown, articleId: number, title?: string, expectedWireKey?: string): ArticleBody | null {
   if (!record(value) || value.version !== 1 || value.article_id !== articleId
     || !text(value.title) || (title !== undefined && value.title.trim() !== title.trim())
-    || typeof value.wire_key !== "string" || !/^(?:(?:bw|gnw):\d+:[a-z]{2}|prn:\d+)$/.test(value.wire_key)
+    || typeof value.wire_key !== "string" || !/^(?:(?:bw|gnw|acn):\d+:[a-z]{2}|prn:\d+)$/.test(value.wire_key)
     || !text(value.source_url) || !text(value.original_url) || !text(value.published_at)
     || !Array.isArray(value.blocks) || value.blocks.length < 1 || value.blocks.length > 2000) return null
   if ((expectedWireKey !== undefined && value.wire_key !== expectedWireKey)

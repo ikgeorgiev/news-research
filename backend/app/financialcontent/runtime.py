@@ -28,8 +28,10 @@ from app.financialcontent.financialcontent_adapter import (
     parse_article,
 )
 from app.financialcontent.health import listing_health
-from app.financialcontent import financialcontent_gnw, globenewswire, marketminute, marketminute_gnw
+from app.financialcontent import accessnewswire, financialcontent_gnw, globenewswire, marketminute, marketminute_gnw
 from app.financialcontent.listings import (
+    ACN_LISTING,
+    ACN_ROUTE,
     GNW_LISTING,
     GNW_ROUTE,
     MAX_RELEASE_AGE,
@@ -46,6 +48,8 @@ logger = logging.getLogger(__name__)
 MAX_LISTING_BYTES = 4 * 1024 * 1024
 REQUEST_SECONDS = 15
 RESTART_SECONDS = 30
+# FinancialContent routes read by financialcontent_gnw instead of the Business Wire parser.
+COPIED_LISTINGS = {GNW_ROUTE: GNW_LISTING, ACN_ROUTE: ACN_LISTING}
 
 # 02:00 Kyiv is normally 7 PM in New York. Fund releases continue well past 5 PM there.
 LISTING_CLOSE_HOUR = 26
@@ -95,7 +99,7 @@ async def fetch_listing(
     url: str,
     headers: dict[str, str],
 ) -> tuple[int, dict[str, str], bytes]:
-    if url not in (*REPUBLISHER_ROUTES.values(), GNW_LISTING, marketminute.LISTING, marketminute.GNW_LISTING):
+    if url not in (*REPUBLISHER_ROUTES.values(), GNW_LISTING, ACN_LISTING, *marketminute.LISTINGS.values()):
         raise ValueError("Only the reviewed published listings are allowed")
 
     async def read() -> tuple[int, dict[str, str], bytes]:
@@ -162,7 +166,7 @@ class FinancialContentWorker:
         return dict(self.state)
 
     def enabled_routes(self, now: datetime | None = None) -> dict[str, str]:
-        routes = dict(REPUBLISHER_ROUTES)
+        routes = {**REPUBLISHER_ROUTES, ACN_ROUTE: ACN_LISTING}
         if self.settings.source_enable_financialcontent_gnw:
             routes[GNW_ROUTE] = GNW_LISTING
         return routes
@@ -306,8 +310,8 @@ class FinancialContentWorker:
         )
 
     def parse_index(self, content: bytes, route: str) -> list[dict]:
-        if route == GNW_ROUTE:
-            return financialcontent_gnw.parse_index(content)
+        if route in COPIED_LISTINGS:
+            return financialcontent_gnw.parse_index(content, COPIED_LISTINGS[route])
         return parse_republisher_index(content, route, lambda value: value)
 
     async def _delivery_loop(self, client: httpx.AsyncClient) -> None:
@@ -400,13 +404,14 @@ class FinancialContentWorker:
             self.store.fail_body(item, time.time(), error=type(exc).__name__)
 
     async def fetch_entry(self, client: httpx.AsyncClient, item: dict) -> tuple[dict, float]:
-        if item["route"] == GNW_ROUTE:
+        if listing := COPIED_LISTINGS.get(item["route"]):
             url = item["url"]
-            if financialcontent_gnw.article_url(url) != url:
-                raise InvalidArticle("Unexpected FinancialContent GlobeNewswire article URL")
+            if financialcontent_gnw.article_url(url, listing) != url:
+                raise InvalidArticle("Unexpected FinancialContent article URL")
             body = await fetch_body(client, url)
             received = time.time()
-            return financialcontent_gnw.prepare(body, item, self.selection_context()), received
+            reader = financialcontent_gnw if listing == GNW_LISTING else accessnewswire
+            return reader.prepare(body, item, self.selection_context()), received
         body = await fetch_article(client, item["url"])
         received = time.time()
         entry = parse_article(body, article_url=item["url"], expected_title=item["title"])
@@ -421,7 +426,7 @@ class MarketMinuteWorker(FinancialContentWorker):
     source_code = "marketminute"
 
     def enabled_routes(self, now: datetime | None = None) -> dict[str, str]:
-        routes = {marketminute.ROUTE: marketminute.LISTING}
+        routes = {marketminute.ROUTE: marketminute.LISTING, marketminute.ACN_ROUTE: marketminute.ACN_LISTING}
         if self.settings.source_enable_marketminute_gnw:
             routes[marketminute.GNW_ROUTE] = marketminute.GNW_LISTING
         return routes
@@ -440,4 +445,6 @@ class MarketMinuteWorker(FinancialContentWorker):
         received = time.time()
         if item["route"] == marketminute.GNW_ROUTE:
             return marketminute_gnw.prepare(body, item, self.selection_context()), received
+        if item["route"] == marketminute.ACN_ROUTE:
+            return accessnewswire.prepare(body, item, self.selection_context()), received
         return marketminute.parse_entry(body, url, item["title"], self.selection_context(), include_reader=True), received

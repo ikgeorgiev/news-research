@@ -80,6 +80,9 @@ Run `python -m scripts.gnw_category_timing` from `backend` to compare the first 
 - Polls reviewed Business Wire and Franklin/Legg Mason listing indexes, tracks durable per-route/host holds and `Retry-After` deadlines (a listing 404 is retried after 1, 2, 4 and 8 minutes and holds the route on the fifth in a row), validates original wire identities before committing to PostgreSQL, and saves validated reader archives to `article_bodies`.
 
 With `SOURCE_ENABLE_FINANCIALCONTENT_GNW=true`, the worker also polls FinancialContent’s public GlobeNewswire listing every 60 seconds during its weekday session. The first listing ever read is a baseline. New candidates require fund ticker evidence from the release and a confirmed GlobeNewswire original. The first provider to deliver a verified release keeps attribution in the feed. A FinancialContent discovery displays **FinancialContent · GlobeNewswire**, opens the original publisher link, and uses the existing alert settings.
+
+Both workers also poll the site’s ACCESS Newswire listing every 60 seconds, without another setting. ACCESS Newswire turns automatic readers away, so its own pages are never requested. Each copy ends with a link to the original press release, and the number in that link identifies the release. A copy is refused unless it names exactly one English original this way, and the release then arrives through Yahoo Finance as before. These releases display **FinancialContent · ACCESS Newswire** or **MarketMinute · ACCESS Newswire** and open the original publisher link.
+
 - FinancialContent and MarketMinute share these rules. Only the first listing ever read is a baseline, so releases that appear while the app is closed are still checked when it opens, up to four days after publication. A request interrupted by a crash is repeated after the restart. If a worker fails, for example while PostgreSQL restarts, it starts again after 30 seconds.
 
 ### MarketMinute live feed

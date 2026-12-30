@@ -106,18 +106,21 @@ def deliver(
         item = prepared[0]
         page_hits = None
         wire_name = "Business Wire"
-        if source_code == "marketminute" or entry.get("_gnw_confirmation"):
+        copied = release_identity(None, item.raw_guid, source_code)
+        if source_code == "marketminute" or (copied and copied[0] != "businesswire"):
             # Keep the actual discovery URL in raw provenance, and open the
             # validated original publisher URL from the feed and notifications.
             original = entry["source"]["href"]
             identity = release_identity(original)
-            if not identity or identity != release_identity(None, item.raw_guid, source_code):
+            if not identity or identity != copied:
                 raise IdentityConflict(f"{name} original URL and wire identifier disagree")
             if identity[0] == "globenewswire" and not entry.get("_gnw_confirmation"):
                 raise IdentityConflict("Missing GlobeNewswire original confirmation")
-            if source_code == "financialcontent" and identity[0] != "globenewswire":
-                raise IdentityConflict("Unexpected FinancialContent wire confirmation")
-            wire_name = {"businesswire": "Business Wire", "globenewswire": "GlobeNewswire"}[identity[0]]
+            wire_name = {
+                "businesswire": "Business Wire",
+                "globenewswire": "GlobeNewswire",
+                "accessnewswire": "ACCESS Newswire",
+            }[identity[0]]
             item = replace(item, article_url=original, is_exact_source_url=False)
             page_hits = {
                 symbol: (match_type, confidence)

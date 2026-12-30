@@ -21,8 +21,9 @@ from app.financialcontent.structured_body import (
 from app.models import ArticleBody
 from app.release_matching import release_identity
 
-PREFIX = {'businesswire': 'bw', 'globenewswire': 'gnw', 'prnewswire': 'prn'}
-HOST = {'businesswire': 'businesswire.com', 'globenewswire': 'globenewswire.com', 'prnewswire': 'prnewswire.com'}
+PREFIX = {'businesswire': 'bw', 'globenewswire': 'gnw', 'prnewswire': 'prn', 'accessnewswire': 'acn'}
+HOST = {'businesswire': 'businesswire.com', 'globenewswire': 'globenewswire.com', 'prnewswire': 'prnewswire.com',
+        'accessnewswire': 'accessnewswire.com'}
 
 
 def normalized(value):
@@ -99,7 +100,7 @@ def save_publisher_archive(
     return save_reader_document(db_or_factory, article_id, document)
 
 
-WIRE_KEY_PATTERN = re.compile(r"^(?:(?:bw|gnw):\d+:[a-z]{2}|prn:\d+)$")
+WIRE_KEY_PATTERN = re.compile(r"^(?:(?:bw|gnw|acn):\d+:[a-z]{2}|prn:\d+)$")
 MAX_TEXT_CHARS = 60_000
 MAX_BLOCKS = 2_000
 MAX_LIST_ITEMS = 2_000

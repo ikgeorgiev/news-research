@@ -22,6 +22,9 @@ export function originalWireLink(value: string): (ArticleLink & { wireKey: strin
   const prn = /^(?:www\.)?prnewswire\.com$/.test(url.hostname)
     && url.pathname.match(/^\/news-releases\/.+-(\d+)\.html$/i)
   if (prn) return { url: url.href, publisher: "PR Newswire", original: true, wireKey: `prn:${prn[1]}` }
+  const acn = /^(?:www\.)?accessnewswire\.com$/.test(url.hostname)
+    && url.pathname.match(/^\/newsroom\/([a-z]{2})\/[^/]+\/[^/]+-(\d+)\/?$/i)
+  if (acn) return { url: url.href, publisher: "ACCESS Newswire", original: true, wireKey: `acn:${acn[2]}:${acn[1].toLowerCase()}` }
   return null
 }
 
