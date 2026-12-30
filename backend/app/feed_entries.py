@@ -214,6 +214,9 @@ def prepare_feed_entries(
         else:
             is_exact_source_url = raw_link == article_url
 
+        if source_code == "globenewswire":
+            # In its Atom feeds this is the time of the request, so each look would see changed entries.
+            entry.pop("updated", None)
         raw_pub_date = parse_datetime(entry.get("published"))
         if raw_pub_date is None and "updated" in entry:
             raw_pub_date = parse_datetime(entry["updated"])

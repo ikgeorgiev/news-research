@@ -58,23 +58,33 @@ def test_each_minute_asks_the_other_spelling_so_no_copy_is_a_minute_old(db_sessi
 def test_both_forms_of_a_feed_save_the_same_release_once(db_session, monkeypatch):
     seed_ticker(db_session, symbol="HERZ", fund_name="Herzfeld Credit Income Fund")
     text = "Herzfeld Credit Income Fund (NASDAQ: HERZ) shared its latest monthly update."
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    minute = now.replace(second=0)
+    minute = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     forms = {
         "rss": f"""<rss version="2.0"><channel><title>Press releases</title><item><title>{TITLE}</title><guid>{WIRE}</guid>
             <link>{WIRE}</link><description>{text}</description><pubDate>{minute:%a, %d %b %Y %H:%M} GMT</pubDate></item></channel></rss>""",
         "atom": f"""<feed xmlns="http://www.w3.org/2005/Atom"><title type="text">Press releases</title><entry><id>{WIRE}</id>
             <title type="text">{TITLE}</title><summary type="html">{text}</summary><published>{minute:%Y-%m-%dT%H:%M}:12Z</published>
-            <updated>{now:%Y-%m-%dT%H:%M:%S}Z</updated><link rel="alternate" href="{WIRE}" /></entry></feed>""",
+            <updated>TIME OF THE REQUEST</updated><link rel="alternate" href="{WIRE}" /></entry></feed>""",
     }
-    monkeypatch.setattr(article_ingest, "_fetch_feed_with_retries", lambda *, feed_url, **_: httpx.Response(
-        200, content=forms["atom" if "/atomfeed/" in feed_url.lower() else "rss"].encode(), request=httpx.Request("GET", feed_url)))
+    requests, processed = [], []
+
+    def fetch(*, feed_url, **_):
+        requests.append(feed_url)
+        form = forms["atom" if "/atomfeed/" in feed_url.lower() else "rss"]
+        form = form.replace("TIME OF THE REQUEST", f"{minute + timedelta(seconds=len(requests)):%Y-%m-%dT%H:%M:%S}Z")
+        return httpx.Response(200, content=form.encode(), request=httpx.Request("GET", feed_url))
+
+    process = article_ingest._process_single_entry
+    monkeypatch.setattr(article_ingest, "_fetch_feed_with_retries", fetch)
+    monkeypatch.setattr(article_ingest, "_process_single_entry", lambda *args, **options: (
+        processed.append(options["feed_url"]), process(*args, **options))[1])
     config = settings(source_enable_yahoo=False)
     feeds = build_source_feeds(config, db_session)
     seed_sources(db_session, feeds)
     for expected in (1, 0, 0):
         details, _, added, errors, _ = run_feed_ingestion(db_session, config, source_feeds=feeds)
         assert (added, errors, [d["items_seen"] for d in details]) == (expected, 0, [1, 1])
+    assert len(requests) == 6 and processed == GLOBENEWSWIRE_FEEDS  # Later looks see nothing new.
     assert db_session.scalar(select(func.count()).select_from(Article)) == 1
     row = db_session.scalar(select(RawFeedItem))
     assert [row.feed_url, *row.raw_payload_json["_alt_feed_urls"]] == GLOBENEWSWIRE_FEEDS
