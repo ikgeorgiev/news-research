@@ -27,7 +27,9 @@ Local-first news and press-release aggregation platform for closed-end funds (CE
 
 Open **Sources** to check live polling and historical article coverage. A **held** check stopped after a publisher response. An **expired** check ran out of time or attempts. The headlines are still saved. The panel counts local archives separately from links to other sources.
 
-Choose **Excerpt** to read the saved summary. When another source is available, both the expanded row and the reader show a link to it alongside the original release. External links open in a new tab and need an internet connection.
+Click a headline to read the article in a window over the list. The window can be moved, resized and maximized, and it opens in the same place next time. The arrow keys, or `J` and `K`, go to the next and previous article. `Esc` closes it. To open the publisher's page instead, hold Ctrl or Cmd, or use the ↗ button.
+
+Some articles only have an excerpt here. The reader then links to the full article, and to another source when one is available. A PR Newswire or GlobeNewswire article without saved text is requested from its publisher when you open it. External links open in a new tab and need an internet connection.
 
 ### Preferreds and notes
 
@@ -124,6 +126,7 @@ docker compose --profile monitoring up -d --no-deps prometheus grafana
 - `GET /api/v1/news/ids` — the same filters and order, returning article IDs and read keys (`limit`, `cursor`)
 - `GET /api/v1/news/{id}` — single article detail
 - `GET /api/v1/news/{id}/body` — validated database-archived reader body (never fetches upstream)
+- `POST /api/v1/news/{id}/body` — the same body, after requesting a missing PR Newswire or GlobeNewswire text from its publisher
 - `GET /api/v1/events/news` — SSE stream for real-time article updates
 
 ### Web Push

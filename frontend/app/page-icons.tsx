@@ -1,3 +1,5 @@
+import type { ReactNode } from "react"
+
 export function CheckIcon() {
   return (
     <svg
@@ -32,3 +34,20 @@ export function BellIcon({ active = false }: { active?: boolean }) {
     </svg>
   )
 }
+
+function SmallIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {children}
+    </svg>
+  )
+}
+
+export const CloseIcon = () => <SmallIcon><path d="M5 5l14 14M19 5L5 19" /></SmallIcon>
+export const MaximizeIcon = ({ full }: { full: boolean }) => (
+  <SmallIcon>{full ? <path d="M8 8V4h12v12h-4M4 8h12v12H4z" /> : <path d="M4 4h16v16H4z" />}</SmallIcon>
+)
+export const BackIcon = () => <SmallIcon><path d="M15 5l-7 7 7 7" /></SmallIcon>
+export const ForwardIcon = () => <SmallIcon><path d="M9 5l7 7-7 7" /></SmallIcon>
+export const ExternalIcon = () => <SmallIcon><path d="M8 6h10v10M18 6L6 18" /></SmallIcon>

@@ -1,6 +1,6 @@
 "use client"
 
-import { FormEvent, MouseEvent, useState } from "react"
+import { FormEvent, MouseEvent, useCallback, useState } from "react"
 
 import { usePushSubscription } from "@/hooks/usePushSubscription"
 import type { SymbolGroup } from "@/lib/symbol-search"
@@ -60,6 +60,9 @@ export function usePageController() {
   const [provider, setProvider] = useState("")
   const [searchInput, setSearchInput] = useState("")
   const [searchQuery, setSearchQuery] = useState("")
+
+  // Choosing the current symbol in the news again shows everything.
+  const toggleTicker = useCallback((symbol: string) => setTicker(current => current === symbol ? "" : symbol), [])
 
   const syncFiltersToWatchlist = (watchlist?: Watchlist) => {
     const nextProvider = watchlist?.provider || ""
@@ -188,8 +191,7 @@ export function usePageController() {
       onlyPreferreds,
       selectedGroup: selectedGroup?.issues.length ? selectedGroup : undefined,
       selectedIssue,
-      // Choosing the current symbol in the news again shows everything.
-      toggle: (symbol: string) => setTicker(current => current === symbol ? "" : symbol),
+      toggle: toggleTicker,
     },
     triggerRefresh: newsFeed.triggerRefresh,
   }

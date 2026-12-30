@@ -95,6 +95,7 @@ export function useWatchlists({
     const handleClick = () => setContextMenu(null)
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault() // An open article stays open.
         setContextMenu(null)
         contextTrigger.current?.focus()
       }
@@ -102,12 +103,12 @@ export function useWatchlists({
 
     document.addEventListener("click", handleClick)
     document.addEventListener("contextmenu", handleClick)
-    document.addEventListener("keydown", handleKey)
+    document.addEventListener("keydown", handleKey, true)
 
     return () => {
       document.removeEventListener("click", handleClick)
       document.removeEventListener("contextmenu", handleClick)
-      document.removeEventListener("keydown", handleKey)
+      document.removeEventListener("keydown", handleKey, true)
     }
   }, [contextMenu])
 

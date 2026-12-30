@@ -5,6 +5,7 @@ import Page from "./page"
 import * as pushSubscriptionHook from "@/hooks/usePushSubscription"
 import * as api from "@/lib/api"
 import * as localStorageApi from "@/lib/local-storage"
+import { SymbolPills } from "./symbol-pills"
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>()
@@ -39,6 +40,11 @@ vi.mock("@/lib/local-storage", async (importOriginal) => {
     persistJson: vi.fn(),
     persistValue: vi.fn(),
   }
+})
+
+vi.mock("./symbol-pills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./symbol-pills")>()
+  return { ...actual, SymbolPills: vi.fn(actual.SymbolPills) }
 })
 
 const mockedApi = vi.mocked(api)
@@ -205,7 +211,7 @@ describe("Page refresh requests", () => {
     vi.stubGlobal("EventSource", MockEventSource)
   })
 
-  it("switches order without reusing a cursor and identifies late stories with an excerpt", async () => {
+  it("switches order without reusing a cursor and identifies late stories", async () => {
     const item = {
       ...makeNewsItem({ id: 2116, provider: "Business Wire", source: "Business Wire", tickers: ["KF"],
         readKey: "kf", title: "Fund distribution", summary: "Saved summary." }),
@@ -218,7 +224,7 @@ describe("Page refresh requests", () => {
     render(<Page />)
     const trigger = screen.getByRole("combobox", { name: "Sort news" })
     expect(trigger).toHaveValue("published")
-    expect(await screen.findByRole("button", { name: "Read excerpt: Fund distribution" })).toHaveTextContent("Excerpt")
+    expect(await screen.findByRole("link", { name: "Fund distribution" })).toBeInTheDocument()
     fireEvent.change(trigger, { target: { value: "received" } })
     await waitFor(() => expect(mockedApi.fetchNews).toHaveBeenLastCalledWith(
       expect.objectContaining({ sort: "received" })
@@ -319,7 +325,7 @@ describe("Page refresh requests", () => {
           url: "https://example.com/fresh",
           source: "Example",
           provider: "Business Wire",
-          summary: "Inline summary",
+          summary: "Inline summary.",
           published_at: "2026-04-21T06:00:00Z",
           first_seen_at: "2026-04-21T06:01:00Z",
           alert_sent_at: null,
@@ -353,12 +359,48 @@ describe("Page refresh requests", () => {
 
     fireEvent.click(row as HTMLElement)
 
-    expect(await screen.findByText("Inline summary")).toBeInTheDocument()
+    expect(await screen.findByText("Inline summary.")).toBeInTheDocument()
     expect(article).toHaveClass("unread")
 
     fireEvent.click(link)
 
     await waitFor(() => expect(article).toHaveClass("read"))
+  })
+
+  it("redraws only the row of the article that is opened, marked or closed", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }))
+    mockedApi.fetchNews.mockResolvedValue({
+      items: matchNewsIdsForReadQuery({}), next_cursor: null, meta: { count: 3, limit: 40, sort: "latest" },
+    })
+    render(<Page />)
+    const [first, second] = [await screen.findByRole("link", { name: "GOF merger update" }), screen.getByRole("link", { name: "UTF routine update" })]
+    const drawn = async (change: () => void) => {
+      vi.mocked(SymbolPills).mockClear()
+      change()
+      await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument())
+      return new Set(vi.mocked(SymbolPills).mock.calls.map(([{ item }]) => item.id))
+    }
+    expect(await drawn(() => fireEvent.click(first))).toEqual(new Set([301]))
+    expect(await drawn(() => fireEvent.click(second))).toEqual(new Set([301, 302]))
+    expect(await drawn(() => fireEvent.click(screen.getByRole("button", { name: "Close article" })))).toEqual(new Set([302]))
+    expect(await drawn(() => fireEvent.click(screen.getAllByTitle("Mark as read")[0]))).toEqual(new Set([303]))
+  })
+
+  it("closes the menu of a watchlist with Escape and leaves the article open", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }))
+    mockedApi.fetchNews.mockResolvedValue({
+      items: matchNewsIdsForReadQuery({}), next_cursor: null, meta: { count: 3, limit: 40, sort: "latest" },
+    })
+    render(<Page />)
+    fireEvent.click(await screen.findByRole("link", { name: "GOF merger update" }))
+    const reader = screen.getByRole("dialog")
+    fireEvent.contextMenu(screen.getByText("All News"))
+    expect(screen.getByText("Mark All Items as Read")).toBeInTheDocument()
+    fireEvent.keyDown(reader, { key: "Escape" })
+    expect(screen.queryByText("Mark All Items as Read")).not.toBeInTheDocument()
+    expect(reader).toBeInTheDocument()
+    fireEvent.keyDown(reader, { key: "Escape" })
+    expect(reader).not.toBeInTheDocument()
   })
 
   it("hydrates legacy provider/query watchlists without dropping their filters", async () => {

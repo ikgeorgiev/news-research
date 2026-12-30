@@ -166,8 +166,8 @@ describe("fund preferreds", () => {
   it("names the series in the reader", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }))
     await openPage()
-    fireEvent.click(within(await newsRow()).getByRole("button", { name: /^Read in app:/ }))
-    const symbols = Array.from(screen.getByRole("dialog").querySelectorAll(".reader-tickers > span"), item => item.textContent)
+    fireEvent.click(within(await newsRow()).getAllByRole("link")[0])
+    const symbols = Array.from(screen.getByRole("dialog").querySelectorAll(".ticker-pill"), item => item.textContent)
     expect(symbols).toEqual(["ADX", "GAB", "GAB-K", "TY", "TY-"])
   })
 
