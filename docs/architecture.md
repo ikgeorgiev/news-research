@@ -43,6 +43,7 @@ Automatic redirects remain disabled. For a new [307 response](https://www.rfc-ed
 
 - **Immutable database archives:** After an article transaction and notification commit, validated publisher HTML bodies are normalized into inert JSON blocks (paragraphs, headings, lists, tables) and persisted once in PostgreSQL (`article_bodies`, migration `20261210_0007`, max 1 MiB, `ON CONFLICT DO NOTHING`). Legacy on-disk exports in `data/article-bodies/` can be imported idempotently with `backend/scripts/import_article_bodies.py`.
 - **Backend-served API:** The in-app reader fetches `GET /api/v1/news/{id}/body`, which reads from `article_bodies` and validates the schema, article ID, wire key, and bounds without issuing any outbound publisher HTTP requests.
+- **On request:** Articles that were already old when first seen have no archive. For a PR Newswire or GlobeNewswire article without one, the reader sends `POST /api/v1/news/{id}/body` once the article has been open for a quarter of a second. The backend requests the publisher's page through the same cache and limits as the workers, saves the body and returns it. This sends no alert. Nothing is requested while the scheduler, post-commit enrichment or that source is off. Business Wire refuses most page requests, so its articles are not requested this way.
 
 ## Feed order
 

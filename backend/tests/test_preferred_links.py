@@ -406,6 +406,18 @@ def test_updating_the_list_never_announces_old_releases(db_session, funds, send,
     assert payload["article_ids"] == [pending.id]
 
 
+def test_text_saved_for_an_open_article_sends_no_alert(db_session, funds, send):
+    db = db_session
+    subscribe(db, {"include_all_news": False, "include_preferreds": True})
+    opened, live = (add_article(db, funds["GAB"], slug=slug, age_hours=500) for slug in ("opened", "live"))
+    document = {"wire_key": "prn:1", "blocks": [{"type": "paragraph", "text": SERIES_K}]}
+    assert save_reader_document(db, opened.id, document, alert=False) == "archived"
+    assert save_reader_document(db, live.id, document) == "archived"
+    assert [get_news_item(article.id, db=db).preferreds for article in (opened, live)] == [["GAB-K"], ["GAB-K"]]
+    payload, = send()
+    assert payload["article_ids"] == [live.id]
+
+
 def test_notification_names_funds_before_their_series(db_session, funds):
     db = db_session
     article = add_article(

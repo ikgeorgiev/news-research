@@ -19,6 +19,7 @@ from app.article_filters import (
     mapped_or_provider_unmapped_condition,
     source_id_by_name_subquery,
 )
+from app.config import get_settings
 from app.database import get_db
 from app.deps import require_admin_api_key
 from app.models import Article, ArticleBody, ArticleEnrichment, ArticlePreferred, ArticleTicker, Ticker
@@ -26,6 +27,7 @@ from app.preferreds import get_preferreds
 from app.query_utils import active_preferred_links, iter_chunks, prefix_literal_pattern
 from app.reader_archive import ReaderArchiveInvalidError, load_reader_archive
 from app.reader_links import release_links
+from app.reader_request import request_reader_archive
 from app.schemas import (
     MarkAlertsSentRequest,
     MarkAlertsSentResponse,
@@ -491,6 +493,20 @@ def get_news_article_body(article_id: int, db: Session = Depends(get_db)):
     if document is None:
         return Response(status_code=404, headers={"Cache-Control": "no-store"})
     return JSONResponse(content=document, headers={"Cache-Control": "private, max-age=60"})
+
+
+@news_router.post("/news/{article_id}/body")
+def request_news_article_body(article_id: int, db: Session = Depends(get_db)):
+    """The saved text. An article without one gets it now, if its publisher allows that."""
+    response = get_news_article_body(article_id, db)
+    settings = get_settings()
+    if response.status_code != 404 or not (settings.scheduler_enabled and settings.postcommit_enrichment_enabled):
+        return response
+    try:
+        saved = request_reader_archive(db, article_id, timeout_seconds=settings.ingest_source_page_timeout_seconds)
+    except SQLAlchemyError:
+        return Response(status_code=503, headers={"Cache-Control": "no-store"})
+    return get_news_article_body(article_id, db) if saved else response
 
 
 @news_router.post(

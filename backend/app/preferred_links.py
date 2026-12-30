@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
+from contextlib import nullcontext
 import json
 import logging
 from typing import Any
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Article, ArticleBody, ArticlePreferred, ArticleTicker, Ticker
 from app.preferreds import PreferredList, get_preferreds, is_about_preferreds, match_preferreds
+from app.push_scopes import without_new_alerts
 from app.sse import notify_new_articles
 from app.ticker_extraction import _extract_article_body
 from app.utils import html_to_plain_text, strip_noise_elements, to_utc
@@ -93,11 +95,15 @@ def link_preferreds(db: Session, article: Article, *, body: str = "", page_html:
     ]) > 0
 
 
-def link_saved_body(db: Session, article_id: int, document: Mapping[str, Any]) -> None:
+def link_saved_body(db: Session, article_id: int, document: Mapping[str, Any], *, alert: bool = True) -> None:
     """Match a newly saved full text. A failure here never undoes the saved text."""
     try:
         article = db.get(Article, article_id)
-        if article is None or not link_preferreds(db, article, body=body_text(document)):
+        if article is None:
+            return
+        with nullcontext() if alert else without_new_alerts(db, [article_id]):
+            linked = link_preferreds(db, article, body=body_text(document))
+        if not linked:
             return
         db.commit()
         notify_new_articles(db, 0)
