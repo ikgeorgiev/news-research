@@ -19,12 +19,15 @@ LISTING = MARKETMINUTE_BASE + "/article/provider/bizwire"
 ROUTE = "marketminute-bw-index"
 GNW_ROUTE = "marketminute-gnw-index"
 GNW_LISTING = MARKETMINUTE_BASE + "/article/provider/gnwcq"
+ACN_ROUTE = "marketminute-acn-index"
+ACN_LISTING = MARKETMINUTE_BASE + "/article/provider/accwirecq"
+LISTINGS = {ROUTE: LISTING, GNW_ROUTE: GNW_LISTING, ACN_ROUTE: ACN_LISTING}
 
 
 def article_url(href: str, route: str = ROUTE) -> str | None:
     url = urljoin(MARKETMINUTE_BASE, href)
     parts = urlsplit(url)
-    prefix = {ROUTE: "bizwire", GNW_ROUTE: "gnwcq"}.get(route)
+    prefix = LISTINGS.get(route, "").rpartition("/")[2]
     if (
         prefix
         and parts.scheme == "https"
@@ -48,11 +51,11 @@ def parse_index(content: bytes, route: str = ROUTE) -> list[dict]:
             links = card.xpath(".//a[starts-with(@href, '/quote/')]/@href")
             symbols = {unquote(link).rsplit(":", 1)[-1].upper() for link in links}
             row = {"url": url, "title": title, "quote_symbols": sorted(symbols)}
-            if route == GNW_ROUTE:
+            if route != ROUTE:
                 # Use only metadata inside this headline's card.
                 card_links = card.xpath(".//a[@href]/@href")
                 story_links = [href for href in card_links if article_url(href, route)]
-                has_wire = any(urljoin(MARKETMINUTE_BASE, href) == GNW_LISTING for href in card_links)
+                has_wire = any(urljoin(MARKETMINUTE_BASE, href) == LISTINGS[route] for href in card_links)
                 if len(story_links) != 1 or not has_wire:
                     continue
                 issuers = card.xpath(".//a[starts-with(@href, '/article/publisher/')]")

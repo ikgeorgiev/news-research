@@ -12,6 +12,8 @@ it.each([
   { provider: "MarketMinute", wire: "Business Wire", original: businessWire },
   { provider: "MarketMinute", wire: "GlobeNewswire", original: "https://www.globenewswire.com/news-release/2026/11/04/3395763/0/en/oxford-lane.html" },
   { provider: "FinancialContent", wire: "GlobeNewswire", original: "https://www.globenewswire.com/news-release/2026/11/04/3395763/0/en/oxford-lane.html" },
+  { provider: "MarketMinute", wire: "ACCESS Newswire", original: "https://www.accessnewswire.com/newsroom/en/closed-end-funds-and-trusts/section-19a-notice-1562884" },
+  { provider: "FinancialContent", wire: "ACCESS Newswire", original: "https://www.accessnewswire.com/newsroom/en/closed-end-funds-and-trusts/section-19a-notice-1562884" },
   { provider: "GlobeNewswire", wire: "GlobeNewswire - Industry News on Investment Services", original: "https://www.globenewswire.com/news-release/2026/12/11/3420244/0/en/herzfeld.html" },
   { provider: "GlobeNewswire", wire: "GlobeNewswire - Industry News on Financials", original: "https://www.globenewswire.com/news-release/2026/12/11/3420244/0/en/herzfeld.html" },
   { provider: "GlobeNewswire", wire: "GlobeNewswire - Management Statements", original: "https://www.globenewswire.com/news-release/2026/12/11/3420244/0/en/herzfeld.html" },

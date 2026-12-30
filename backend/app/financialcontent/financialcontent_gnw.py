@@ -1,4 +1,4 @@
-"""FinancialContent's public GlobeNewswire listing and release pages."""
+"""FinancialContent's public listing and release pages for GlobeNewswire and ACCESS Newswire."""
 
 from datetime import datetime
 import re
@@ -9,33 +9,38 @@ from lxml import html
 
 from app.financialcontent import globenewswire as gnw
 from app.financialcontent.financialcontent_adapter import InvalidArticle
-from app.financialcontent.listings import BASE, GNW_LISTING as LISTING
+from app.financialcontent.listings import ACN_LISTING, BASE, GNW_LISTING as LISTING
 from app.financialcontent.structured_body import MAX_ARCHIVE_BYTES, build_reader_document, text_of
 from app.reader_archive import precise_date
 
 
-def article_url(href):
-    url = urljoin(LISTING, href)
-    if re.fullmatch(re.escape(BASE) + r"/article/gnwcq-\d{4}-\d{1,2}-\d{1,2}-[\w%-]+", url):
+# Each wire's listing, with the name its links show.
+WIRES = {LISTING: "globenewswire", ACN_LISTING: "access newswire"}
+
+
+def article_url(href, listing=LISTING):
+    url = urljoin(listing, href)
+    provider = listing.rsplit("/", 1)[1]
+    if re.fullmatch(re.escape(BASE) + rf"/article/{provider}-\d{{4}}-\d{{1,2}}-\d{{1,2}}-[\w%-]+", url):
         return url
     return None
 
 
-def parse_index(content):
+def parse_index(content, listing=LISTING):
     root = html.fromstring(content, parser=html.HTMLParser(encoding="utf-8"))
     items = {}
     for widget in root.find_class("newsrpm-headlines1"):
         for card in widget.find_class("headline"):
             anchors = [a for title in card.find_class("title") for a in title.xpath("./a[@href]")]
             wires = [a for provider in card.find_class("provider") for a in provider.xpath("./a[@href]")]
-            if len(anchors) != 1 or len(wires) != 1 or not wire_link(wires[0]):
+            if len(anchors) != 1 or len(wires) != 1 or not wire_link(wires[0], listing):
                 continue
-            url, title = article_url(anchors[0].get("href")), text_of(anchors[0])
+            url, title = article_url(anchors[0].get("href"), listing), text_of(anchors[0])
             if not url or not title:
                 continue
             symbols = set()
             for anchor in (a for group in card.find_class("related-tickers") for a in group.xpath(".//a[@href]")):
-                quote = urlsplit(urljoin(LISTING, anchor.get("href")))
+                quote = urlsplit(urljoin(listing, anchor.get("href")))
                 if quote._replace(query="", fragment="").geturl() != BASE + "/quote":
                     continue
                 symbol = text_of(anchor).upper()
@@ -49,12 +54,12 @@ def parse_index(content):
                     symbols.add(symbol)
             items[url] = {"url": url, "title": title, "quote_symbols": sorted(symbols)}
     if not items:
-        raise InvalidArticle("FinancialContent listing has no recognized GlobeNewswire headlines")
+        raise InvalidArticle("FinancialContent listing has no recognized headlines")
     return list(items.values())
 
 
-def wire_link(anchor):
-    return urljoin(LISTING, anchor.get("href", "")) == LISTING and gnw.normalized(text_of(anchor)) == "globenewswire"
+def wire_link(anchor, listing):
+    return urljoin(listing, anchor.get("href", "")) == listing and gnw.normalized(text_of(anchor)) == WIRES[listing]
 
 
 def metadata_headline_matches(headline, expected):
@@ -74,16 +79,17 @@ def timestamp_matches(node, published):
     local = published.astimezone(ZoneInfo("America/New_York"))
     try:
         label, zone = text_of(node).rsplit(" ", 1)
-        minute = datetime.strptime(label, "%B %d, %Y at %I:%M %p")
+        # The site adds AM or PM to a 24-hour clock, as in "20:30 PM".
+        minute = datetime.strptime(label, "%B %d, %Y at %H:%M %p")
     except ValueError:
         return False
     return zone == local.tzname() and minute == local.replace(tzinfo=None, second=0, microsecond=0)
 
 
-def read_article(content, item):
+def read_article(content, item, listing=LISTING):
     url = item["url"]
-    if article_url(url) != url or len(content) > MAX_ARCHIVE_BYTES:
-        raise InvalidArticle("Unexpected FinancialContent GlobeNewswire article")
+    if article_url(url, listing) != url or len(content) > MAX_ARCHIVE_BYTES:
+        raise InvalidArticle("Unexpected FinancialContent article")
     root = html.fromstring(content, parser=html.HTMLParser(encoding="utf-8"))
     metadata = gnw.article_metadata(root, url)
     bodies = root.xpath('//*[@itemprop="articleBody"]')
@@ -103,8 +109,8 @@ def read_article(content, item):
     ):
         raise InvalidArticle("FinancialContent release headline differs from listing")
     wires = outside_body("publisher")
-    if len(wires) != 1 or wires[0].tag != "a" or not wire_link(wires[0]):
-        raise InvalidArticle("FinancialContent release has no unique GlobeNewswire attribution")
+    if len(wires) != 1 or wires[0].tag != "a" or not wire_link(wires[0], listing):
+        raise InvalidArticle("FinancialContent release has no unique wire attribution")
     published = precise_date(metadata.get("datePublished"))
     dates = outside_body("datePublished")
     if not published or len(dates) != 1 or not timestamp_matches(dates[0], published):

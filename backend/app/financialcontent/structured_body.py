@@ -202,7 +202,7 @@ def write_reader_archive(
     key = entry.get("id", "")
     identity = release_identity(entry["source"]["href"])
     valid_wire = identity and identity == release_identity(None, key, "financialcontent") and (
-        re.fullmatch(r"bw:\d+:en", key) or (key.startswith("gnw:") and entry.get("_gnw_confirmation"))
+        re.fullmatch(r"(?:bw|acn):\d+:en", key) or (key.startswith("gnw:") and entry.get("_gnw_confirmation"))
     )
     if (
         not valid_wire

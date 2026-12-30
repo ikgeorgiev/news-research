@@ -7,6 +7,7 @@ import threading
 from types import SimpleNamespace
 
 import httpx
+from lxml import html
 import psycopg
 import pytest
 from sqlalchemy import create_engine, func, select
@@ -127,6 +128,23 @@ def test_financialcontent_requires_scoped_wire_title_and_timestamp(worker):
     unrelated = "A company announced a quarterly business review for its customers today and expects to publish financial information later this year."
     assert not fc.prepare(fc_article(body=unrelated), links[0], ctx)["_page_ticker_hits"]
     assert fc.article_url(FC_URL.replace("chroniclejournal.com", "example.org")) is None
+
+
+@pytest.mark.parametrize(
+    "label, published, agrees",
+    [
+        ("December 30, 2026 at 06:59 AM EST", "2026-12-30T11:59:00+00:00", True),
+        ("December 29, 2026 at 20:30 PM EST", "2026-12-30T01:30:00+00:00", True),
+        ("July 29, 2026 at 16:15 PM EDT", "2026-07-29T20:15:00+00:00", True),
+        ("December 30, 2026 at 00:05 AM EST", "2026-12-30T05:05:00+00:00", True),
+        ("December 29, 2026 at 20:31 PM EST", "2026-12-30T01:30:00+00:00", False),
+        ("December 29, 2026 at 20:30 PM EDT", "2026-12-30T01:30:00+00:00", False),
+        ("December 29, 2026", "2026-12-30T01:30:00+00:00", False),
+    ],
+)
+def test_financialcontent_writes_am_or_pm_after_a_24_hour_clock(label, published, agrees):
+    node = html.fromstring(f'<div itemprop="datePublished">{label}</div>')
+    assert fc.timestamp_matches(node, datetime.fromisoformat(published)) is agrees
 
 
 def test_financialcontent_attribution_survives_exact_native_replay_and_distinct_wire_ids(worker, stub_feed_io):

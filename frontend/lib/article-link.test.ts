@@ -43,7 +43,8 @@ describe("original publisher links", () => {
     expect(articleLink({ ...item, summary: "Related link " + original })?.url).toBe(item.url)
     expect(articleLink({ ...item, summary: item.summary + " View source version on businesswire.com: https://www.businesswire.com/news/home/20261106529639/en/" })?.url).toBe(item.url)
   })
-  it.each(["javascript:alert(1)", "https://www.businesswire.com.evil.test/news/home/20261106529638/en/", "https://www.businesswire.com@evil.test/news/home/20261106529638/en/", "https://user:pass@www.businesswire.com/news/home/20261106529638/en/", "https://www.businesswire.com:444/news/home/20261106529638/en/", "https://www.businesswire.com/"])("rejects an unsafe or non-article original: %s", url => {
+  it.each(["javascript:alert(1)", "https://www.businesswire.com.evil.test/news/home/20261106529638/en/", "https://www.businesswire.com@evil.test/news/home/20261106529638/en/", "https://user:pass@www.businesswire.com/news/home/20261106529638/en/", "https://www.businesswire.com:444/news/home/20261106529638/en/", "https://www.businesswire.com/",
+    "https://www.accessnewswire.com/", "https://www.accessnewswire.com/newsroom/en/closed-end-funds-and-trusts", "https://accessnewswire.com.evil.test/newsroom/en/funds/notice-1562884"])("rejects an unsafe or non-article original: %s", url => {
     expect(originalWireLink(url)).toBeNull()
   })
 })

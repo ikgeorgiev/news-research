@@ -11,6 +11,8 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 BASE = "https://markets.chroniclejournal.com/thepilotnews"
 GNW_ROUTE = "financialcontent-gnw-index"
 GNW_LISTING = BASE + "/news/provider/gnwcq"
+ACN_ROUTE = "financialcontent-acn-index"
+ACN_LISTING = BASE + "/news/provider/accwirecq"
 REPUBLISHER_ROUTES: dict[str, str] = {
     "financialcontent-bw-index": BASE + "/news/provider/bizwire",
     "financialcontent-franklin-index": BASE

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.constants import TITLE_DEDUP_WINDOW_HOURS
 from app.models import Article, RawFeedItem, Source
 from app.pg_utils import acquire_article_dedupe_locks
-from app.release_matching import businesswire_original_url, release_identity, select_release_candidate
+from app.release_matching import COPY_PREFIXES, businesswire_original_url, release_identity, select_release_candidate
 from app.sources import MARKETMINUTE_NAME, has_republisher_attribution
 from app.utils import (
     GENERAL_SOURCE_CODE,
@@ -119,16 +119,16 @@ def find_matching_article(
     if article is not None:
         return ArticleMatch(article=article, matched_by_url=article.canonical_url_hash == url_hash)
 
-    if identity and identity[0] == "globenewswire" and source_code in {"financialcontent", "marketminute", "globenewswire"}:
-        _, wire_id, language = identity
+    if identity and identity[0] in COPY_PREFIXES and source_code in {"financialcontent", "marketminute", "globenewswire"}:
+        wire, wire_id, language = identity
         saved = (select(Article).join(RawFeedItem, RawFeedItem.article_id == Article.id)
                  .join(Source, Source.id == RawFeedItem.source_id))
         article = db.scalar(saved.where(Source.code.in_(("financialcontent", "marketminute")),
-                                        RawFeedItem.raw_guid == f"gnw:{wire_id}:{language}")
+                                        RawFeedItem.raw_guid == f"{COPY_PREFIXES[wire]}:{wire_id}:{language}")
                             .order_by(Article.id).limit(1))
         if article is not None:
             return ArticleMatch(article=article)
-        if source_code in {"financialcontent", "marketminute"}:
+        if wire == "globenewswire" and source_code in {"financialcontent", "marketminute"}:
             # The direct copy can have a different slug after a headline correction.
             rows = db.execute(saved.add_columns(RawFeedItem.raw_link).where(
                 Source.code == "globenewswire", RawFeedItem.raw_link.contains(f"/{wire_id}/")
@@ -185,7 +185,7 @@ def upsert_article(
     source_name = clamp_label(source_name)
     provider_name = clamp_label(provider_name)
     identity = release_identity(canonical_url, raw_guid, source_code)
-    lock_key = ":".join(identity) if identity and identity[0] == "globenewswire" else businesswire_original_url(identity)
+    lock_key = ":".join(identity) if identity and identity[0] in COPY_PREFIXES else businesswire_original_url(identity)
     acquire_article_dedupe_locks(db, url_hash, title_hash, sha256_str(lock_key) if lock_key else url_hash)
 
     window_start = published_at - timedelta(hours=TITLE_DEDUP_WINDOW_HOURS)
