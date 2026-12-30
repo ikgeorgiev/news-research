@@ -74,7 +74,8 @@ def timestamp_matches(node, published):
     local = published.astimezone(ZoneInfo("America/New_York"))
     try:
         label, zone = text_of(node).rsplit(" ", 1)
-        minute = datetime.strptime(label, "%B %d, %Y at %I:%M %p")
+        # The site adds AM or PM to a 24-hour clock, as in "20:30 PM".
+        minute = datetime.strptime(label, "%B %d, %Y at %H:%M %p")
     except ValueError:
         return False
     return zone == local.tzname() and minute == local.replace(tzinfo=None, second=0, microsecond=0)
