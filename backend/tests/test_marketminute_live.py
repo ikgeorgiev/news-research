@@ -147,12 +147,12 @@ def test_marketminute_reader_uses_only_the_verified_release_and_keeps_table_stru
 @pytest.mark.parametrize(
     "old, new",
     [
-        # The site closes the release badly, so its own box ends up inside the release.
+        # The site cuts the last character off a release. Its own box must stay outside.
         (b"</div></article>", b"</div</article>"),
         # An outer article can hold the release and other stories.
         (b"</span><article>", b"</span><article><article>Report this story</article><article>"),
     ],
-    ids=["unclosed-release", "outer-article"],
+    ids=["cut-release", "outer-article"],
 )
 def test_reader_keeps_the_contacts_and_leaves_out_the_site(worker, old, new):
     page = article_page()

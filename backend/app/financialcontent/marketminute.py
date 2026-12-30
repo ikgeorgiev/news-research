@@ -75,7 +75,10 @@ class Release:
 
 
 def read_release(content: bytes, url: str, title: str, context) -> Release:
-    root = html.fromstring(content, parser=html.HTMLParser(encoding="utf-8"))
+    # The site cuts the last ">" off a release ("</div</article>"). HTML parsers
+    # disagree on that, and some then read the rest of the page as the release.
+    repaired = re.sub(rb"</(\w+)(?=<)", rb"</\1>", content)
+    root = html.fromstring(repaired, parser=html.HTMLParser(encoding="utf-8"))
     articles = root.xpath("//main//article[not(ancestor::article)]")
     if len(articles) != 1:
         raise InvalidArticle("MarketMinute article markup is unrecognized")
@@ -138,8 +141,8 @@ def parse_entry(content: bytes, url: str, title: str, context, *, include_reader
 
 def _reader_document(content, article, entry):
     # The release is the innermost article around the link to its original. The
-    # contacts below that link sit in an article of their own. Everything else
-    # there, and any other article, belongs to the site.
+    # contacts below that link sit in an article of their own. Any other article
+    # belongs to the site.
     contacts = "contains(concat(' ', normalize-space(@class), ' '), ' contacts ')"
     wire = release_identity(entry["source"]["href"])
     links = article.xpath(".//*[@id='mmgallerylink'] | .//p[contains(., 'View source version on businesswire.com')]")
@@ -153,8 +156,7 @@ def _reader_document(content, article, entry):
     body = bodies.pop()
     if body.xpath(f".//article[not(ancestor::*[{contacts}])]"):
         raise ValueError("Ambiguous MarketMinute body")
-    extras = [extra for node in links for extra in node.xpath(f"following-sibling::*[not({contacts})]")]
-    for node in body.xpath(".//nav | .//aside | .//footer | .//header") + extras + links:
+    for node in body.xpath(".//nav | .//aside | .//footer | .//header") + links:
         if node.getparent() is not None:
             node.drop_tree()
     doc = build_document_from_element(content, body, entry)
