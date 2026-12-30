@@ -29,15 +29,17 @@ TITLE = "Board announces monthly distributions"
 URL = marketminute.MARKETMINUTE_BASE + "/article/bizwire-2026-12-11-monthly-distributions"
 ORIGINAL = "https://www.businesswire.com/news/home/20261211568208/en"
 FUND = "Blackstone Long-Short Credit Income Fund"
+CONTACTS = '<div class="contacts"><h2>Contacts</h2><article><p>Investor Relations</p></article></div>'
 
 
 def article_page(title=TITLE, published=None, link=ORIGINAL, body=None):
     stamp = published if published is not None else datetime.now(timezone.utc).isoformat()
     text = body if body is not None else f"{FUND} (NYSE: BGX) announced a distribution to shareholders."
     return f"""<main><div itemtype="https://schema.org/NewsArticle"><h1 itemprop="headline">{title}</h1>
-      <span itemprop="datePublished" content="{stamp}"></span><article><article>
+      <span itemprop="datePublished" content="{stamp}"></span><article>
       <p>{text}</p><p id="mmgallerylink">View source version on businesswire.com:
-      <a href="{link}">Original</a></p></article></article></div></main>""".encode()
+      <a href="{link}">Original</a></p>{CONTACTS}</article>
+      <div class="_a1_report-content-box"><p>Report this content</p></div></div></main>""".encode()
 
 
 @pytest.fixture
@@ -91,9 +93,11 @@ def test_listing_to_api_and_alert_uses_body_evidence_and_skips_baseline(worker, 
     document = load_reader_archive(db_session, article_id)
     assert document["wire_key"] == raw.raw_guid and document["original_url"] == ORIGINAL
     assert document["source_url"] == URL
-    assert document["blocks"] == [{
-        "type": "paragraph", "text": f"{FUND} (NYSE: BGX) announced a distribution to shareholders.",
-    }]
+    assert document["blocks"] == [
+        {"type": "paragraph", "text": f"{FUND} (NYSE: BGX) announced a distribution to shareholders."},
+        {"type": "heading", "level": 2, "text": "Contacts"},
+        {"type": "paragraph", "text": "Investor Relations"},
+    ]
     item = get_news_item(article_id, db=db_session)
     assert (item.provider, item.source, item.url, item.tickers) == ("MarketMinute", "Business Wire", ORIGINAL, ["BGX"])
     assert item.summary is None
@@ -135,14 +139,42 @@ def test_marketminute_reader_uses_only_the_verified_release_and_keeps_table_stru
     ))
     entry = marketminute.parse_entry(content, URL, TITLE, worker.selection_context(), include_reader=True)
     blocks = entry["_reader_document"]["blocks"]
-    assert [b["type"] for b in blocks] == ["paragraph", "table", "paragraph"]
+    assert [b["type"] for b in blocks] == ["paragraph", "table", "paragraph", "heading", "paragraph"]
     assert blocks[1]["rows"][0][1]["text"] == "June"
     assert not any(token in str(blocks) for token in ("unsafe", "unrelated", "View source"))
 
 
-def test_ambiguous_reader_body_does_not_suppress_valid_metadata(worker):
-    content = article_page().replace(b"</article></article>", b"</article><article>Related story</article></article>")
-    entry = marketminute.parse_entry(content, URL, TITLE, worker.selection_context(), include_reader=True)
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        # The site cuts the last character off a release. Its own box must stay outside.
+        (b"</div></article>", b"</div</article>"),
+        # An outer article can hold the release and other stories.
+        (b"</span><article>", b"</span><article><article>Report this story</article><article>"),
+    ],
+    ids=["cut-release", "outer-article"],
+)
+def test_reader_keeps_the_contacts_and_leaves_out_the_site(worker, old, new):
+    page = article_page()
+    assert page.count(old) == 1
+    entry = marketminute.parse_entry(page.replace(old, new), URL, TITLE, worker.selection_context(), include_reader=True)
+    assert [block["text"] for block in entry["_reader_document"]["blocks"]] == [
+        f"{FUND} (NYSE: BGX) announced a distribution to shareholders.", "Contacts", "Investor Relations",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"{FUND} (NYSE: BGX)<article>Related story</article>",
+        f'{FUND} (NYSE: BGX)<article><p id="mmgallerylink"><a href="{ORIGINAL}">Original</a></p></article>',
+    ],
+    ids=["story-inside", "two-releases"],
+)
+def test_ambiguous_reader_body_does_not_suppress_valid_metadata(worker, body):
+    entry = marketminute.parse_entry(
+        article_page(body=body), URL, TITLE, worker.selection_context(), include_reader=True,
+    )
     assert entry["id"] == "bw:20261211568208:en"
     assert "BGX" in entry["_page_ticker_hits"]
     assert "_reader_document" not in entry

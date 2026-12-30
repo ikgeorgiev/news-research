@@ -45,10 +45,6 @@ export function stoppedCheck(item: NewsItem) {
   return item.reader_status === "held" || item.reader_status === "expired"
 }
 
-export function excerptOnly(item: NewsItem) {
-  return stoppedCheck(item) && (item.summary?.trim().length ?? 0) <= 900
-}
-
 export function readerLinks(item: NewsItem, body?: ArticleBody | null): ArticleLink[] {
   const primary = articleLink(item, body)
   const fallback = primary ? [primary] : []

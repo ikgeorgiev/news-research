@@ -1,6 +1,6 @@
 "use client"
 
-import { MouseEvent, useEffect, useMemo, useState } from "react"
+import { MouseEvent, useCallback, useEffect, useMemo, useState } from "react"
 
 import { fetchNewsIds } from "@/lib/api"
 import { persistJson, persistValue, readEnumValue, readJson } from "@/lib/local-storage"
@@ -104,7 +104,8 @@ export function useFeedPreferences({
     })
   }
 
-  const toggleRead = (item: NewsItem, event?: MouseEvent) => {
+  // These keep their identity, so a change to one article redraws only its own row.
+  const toggleRead = useCallback((item: NewsItem, event?: MouseEvent) => {
     if (event) {
       event.stopPropagation()
       event.preventDefault()
@@ -116,11 +117,15 @@ export function useFeedPreferences({
       else next.add(item.read_key)
       return trimSet(next, MAX_PERSISTED_READ_KEYS)
     })
-  }
+  }, [])
 
-  const markAsRead = (item: NewsItem) => addReadKeys([item.read_key])
+  const markAsRead = useCallback((item: NewsItem) => {
+    setReadKeys(previous => previous.has(item.read_key)
+      ? previous
+      : trimSet(new Set(previous).add(item.read_key), MAX_PERSISTED_READ_KEYS))
+  }, [])
 
-  const markAsReadAndOpen = (item: NewsItem, event: MouseEvent) => {
+  const markAsReadAndOpen = useCallback((item: NewsItem, event: MouseEvent) => {
     event.stopPropagation()
     const safeUrl = toSafeExternalUrl(item.url)
     if (!safeUrl) {
@@ -128,9 +133,9 @@ export function useFeedPreferences({
       return
     }
     markAsRead(item)
-  }
+  }, [markAsRead])
 
-  const toggleSummary = (item: NewsItem) => {
+  const toggleSummary = useCallback((item: NewsItem) => {
     if (viewMode === "full") return
 
     setExpandedIds((previous) => {
@@ -139,7 +144,7 @@ export function useFeedPreferences({
       else next.add(item.id)
       return next
     })
-  }
+  }, [viewMode])
 
   const markReadByQuery = async (params: ReadQueryParams) => {
     await markReadKeysByQuery({

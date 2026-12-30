@@ -75,7 +75,10 @@ class Release:
 
 
 def read_release(content: bytes, url: str, title: str, context) -> Release:
-    root = html.fromstring(content, parser=html.HTMLParser(encoding="utf-8"))
+    # The site cuts the last ">" off a release ("</div</article>"). HTML parsers
+    # disagree on that, and some then read the rest of the page as the release.
+    repaired = re.sub(rb"</(\w+)(?=<)", rb"</\1>", content)
+    root = html.fromstring(repaired, parser=html.HTMLParser(encoding="utf-8"))
     articles = root.xpath("//main//article[not(ancestor::article)]")
     if len(articles) != 1:
         raise InvalidArticle("MarketMinute article markup is unrecognized")
@@ -137,16 +140,22 @@ def parse_entry(content: bytes, url: str, title: str, context, *, include_reader
 
 
 def _reader_document(content, article, entry):
-    # MarketMinute sometimes nests the release inside an outer article.
-    # Never include adjacent cards, menus, or the link back to the original.
-    bodies = article.xpath("descendant-or-self::article[not(.//article)]")
-    if len(bodies) != 1:
-        raise ValueError("Ambiguous MarketMinute body")
-    body = bodies[0]
-    links = body.xpath(".//*[@id='mmgallerylink'] | .//p[contains(., 'View source version on businesswire.com')]")
+    # The release is the innermost article around the link to its original. The
+    # contacts below that link sit in an article of their own. Any other article
+    # belongs to the site.
+    contacts = "contains(concat(' ', normalize-space(@class), ' '), ' contacts ')"
     wire = release_identity(entry["source"]["href"])
-    if not any(release_identity(href) == wire for node in links for href in node.xpath(".//a/@href")):
-        raise ValueError("Original link outside release body")
+    links = article.xpath(".//*[@id='mmgallerylink'] | .//p[contains(., 'View source version on businesswire.com')]")
+    bodies = {
+        node.xpath("ancestor::article[1]")[0]
+        for node in links
+        if any(release_identity(href) == wire for href in node.xpath(".//a/@href"))
+    }
+    if len(bodies) != 1:
+        raise ValueError("Original link is missing from the release body, or in several")
+    body = bodies.pop()
+    if body.xpath(f".//article[not(ancestor::*[{contacts}])]"):
+        raise ValueError("Ambiguous MarketMinute body")
     for node in body.xpath(".//nav | .//aside | .//footer | .//header") + links:
         if node.getparent() is not None:
             node.drop_tree()

@@ -37,15 +37,21 @@ it.each([
     expect(screen.getByTitle(`${wire} · received via ${provider}`)).toHaveTextContent(`${provider} · ${wire}`)
   }
   fireEvent.click(headline)
-  expect(open).toHaveBeenCalledWith(expect.objectContaining({ url: original, id: 1714 }), expect.anything())
-  fireEvent.click(screen.getByRole("button", { name: "Read in app: " + item.title }))
   expect(await screen.findByRole("dialog")).toBeInTheDocument()
   expect(markRead).toHaveBeenCalledWith(item)
   fireEvent.click(screen.getByRole("button", { name: "Close article" }))
   fireEvent.click(screen.getByRole("button", { name: "Read in app" }))
   expect(await screen.findByRole("dialog")).toBeInTheDocument()
   expect(markRead).toHaveBeenCalledTimes(2)
-  expect(open).toHaveBeenCalledTimes(1)
+  expect(open).not.toHaveBeenCalled()
+  // The row and its open summary both lead to the publisher.
+  const publisher = provider === "GlobeNewswire" ? provider : wire
+  for (const link of screen.getAllByRole("link", { name: `Open ${publisher}: ${item.title}` })) {
+    expect(link).toHaveAttribute("href", original)
+    fireEvent.click(link)
+    expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ url: original, id: 1714 }), expect.anything())
+  }
+  expect(open).toHaveBeenCalledTimes(2)
   expect(toggle).not.toHaveBeenCalled()
   expect(item.url).toBe(url)
 })

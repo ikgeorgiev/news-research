@@ -1,8 +1,8 @@
 import { MouseEvent } from "react"
 
-import { NewsItem } from "@/lib/types"
-
+import { readSummary } from "@/lib/article-layout"
 import { readerLinks } from "@/lib/article-link"
+import { NewsItem } from "@/lib/types"
 
 const PREVIEW_LENGTH = 600
 
@@ -14,7 +14,7 @@ type ArticleSummaryProps = {
 
 export function ArticleSummary({ item, openArticle, openReader }: ArticleSummaryProps) {
   // This is a display preview only. The stored evidence body remains complete.
-  const text = (item.summary ?? "").trim()
+  const { text } = readSummary(item.summary)
   const shortened = text.length > PREVIEW_LENGTH
   const prefix = text.slice(0, PREVIEW_LENGTH)
   const boundary = prefix.search(/\s+\S*$/u)

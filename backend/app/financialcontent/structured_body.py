@@ -219,6 +219,8 @@ def save_reader_document(
     db_or_factory: Session | Callable[[], Session],
     article_id: int,
     document: dict[str, Any],
+    *,
+    alert: bool = True,
 ) -> str:
     """Persist the complete document once in PostgreSQL/SQLite, even under concurrency."""
     if type(article_id) is not int or article_id <= 0:
@@ -251,7 +253,7 @@ def save_reader_document(
             db.rollback()
             raise
         if inserted_id is not None:
-            link_saved_body(db, article_id, document)
+            link_saved_body(db, article_id, document, alert=alert)
             return "archived"
 
         existing_row = db.get(ArticleBody, article_id)
