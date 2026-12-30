@@ -7,6 +7,7 @@ import pytest
 
 from app.source_scheduler import SourceCoordinator, EMPTY_SYNC
 from app.scheduler import IngestionScheduler
+from app.sources import FeedDef, SourceFeed
 
 
 def settings(*, parallel_yahoo=False):
@@ -21,9 +22,12 @@ def settings(*, parallel_yahoo=False):
     )
 
 
+def source(code, *feeds):
+    return SourceFeed(code, code, "https://example.invalid", list(feeds) or [FeedDef("https://example.invalid/feed")])
+
+
 def test_parallel_yahoo_is_preserved_inside_the_shared_worker_budget():
     from app.source_scheduler import source_plan, ScheduledChunk
-    from app.sources import SourceFeed, FeedDef
 
     yahoo = SourceFeed(
         "yahoo",
@@ -66,7 +70,6 @@ def test_parallel_yahoo_is_preserved_inside_the_shared_worker_budget():
 
 def test_worker_tracks_failures_backoff_and_recovery_without_faking_success(monkeypatch):
     from app.source_scheduler import source_plan
-    from app.sources import SourceFeed, FeedDef
 
     job = SourceFeed("businesswire", "Business Wire", "https://example.invalid", [FeedDef("https://example.invalid/a")])
     coordinator = SourceCoordinator(settings(), MagicMock(), threading.Event())
@@ -111,7 +114,7 @@ def test_slow_source_does_not_block_healthy_repoll_or_overlap_itself():
     calls = []
     coordinator = SourceCoordinator(settings(), None, stop)
     coordinator._plan = lambda: {
-        "source_feeds": [SimpleNamespace(code=s, feeds=[1]) for s in ("slow", "fast")],
+        "source_feeds": [source("slow"), source("fast")],
         "ticker_sync": dict(EMPTY_SYNC),
     }
     coordinator._maintenance = lambda _: None
@@ -143,8 +146,6 @@ def test_slow_source_does_not_block_healthy_repoll_or_overlap_itself():
 
 
 def test_due_yahoo_chunk_gets_a_turn_when_another_source_is_always_ready():
-    from app.sources import FeedDef, SourceFeed
-
     config = settings(parallel_yahoo=True)
     config.ingestion_max_workers = 1
     config.ingest_cooldown_seconds = 0
@@ -191,7 +192,7 @@ def test_failed_maintenance_retries_ticker_changes_from_prior_refreshes():
 def test_capacity_is_bounded_and_removed_sources_are_not_resubmitted():
     stop = threading.Event()
     coordinator = SourceCoordinator(settings(), None, stop)
-    sources = [SimpleNamespace(code=str(i), feeds=[1]) for i in range(6)]
+    sources = [source(str(i)) for i in range(6)]
     coordinator._plan = lambda: {"source_feeds": sources, "ticker_sync": dict(EMPTY_SYNC)}
     coordinator._maintenance = lambda _: None
     count, peak, completed = 0, 0, 0
@@ -275,7 +276,7 @@ def test_shutdown_retains_live_thread_to_prevent_second_owner():
 def test_source_poll_honors_cancellation_before_next_feed(db_session, monkeypatch):
     from app.ingestion import run_feed_ingestion
     from app.config import Settings
-    from app.sources import SourceFeed, FeedDef, seed_sources
+    from app.sources import seed_sources
 
     source = SourceFeed(
         "businesswire",

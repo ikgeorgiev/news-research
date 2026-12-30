@@ -26,7 +26,8 @@ from app.ingestion import (
 )
 from app.ingestion_history import RoutinePolls
 from app.monitoring import record_ingestion_failure, record_ingestion_success
-from app.sources import SourceFeed
+from app.release_clock import next_look
+from app.sources import FeedDef, SourceFeed
 
 logger = logging.getLogger(__name__)
 EMPTY_SYNC: dict[str, int] = {"loaded": 0, "created": 0, "updated": 0, "unchanged": 0}
@@ -42,19 +43,33 @@ ScheduledSource = SourceFeed | ScheduledChunk
 
 
 def source_plan(sources: list[SourceFeed], parallel_yahoo: bool) -> dict[str, ScheduledSource]:
+    """One job per source, split where its feeds are asked at different seconds."""
     plan: dict[str, ScheduledSource] = {}
     for source in sources:
-        if not source.feeds:
-            continue
-        if source.code == "yahoo" and parallel_yahoo:
-            for feed in source.feeds:
-                key = "yahoo/" + hashlib.sha256(feed.url.encode()).hexdigest()[:16]
-                chunk = copy.copy(source)
-                chunk.feeds = [feed]
-                plan[key] = ScheduledChunk(key, chunk)
-        else:
+        yahoo = source.code == "yahoo"
+        jobs: dict[object, list[FeedDef]] = {}
+        for feed in source.feeds:
+            group = (feed.url if parallel_yahoo else None) if yahoo else feed.seconds
+            jobs.setdefault(group, []).append(feed)
+        if len(jobs) == 1 and not (yahoo and parallel_yahoo):
             plan[source.code] = source
+            continue
+        for feeds in jobs.values():
+            key = f"{source.code}/{hashlib.sha256(feeds[0].url.encode()).hexdigest()[:16]}"
+            chunk = copy.copy(source)
+            chunk.feeds = feeds
+            plan[key] = ScheduledChunk(key, chunk)
     return plan
+
+
+def next_due(job: ScheduledSource | None, earliest: float) -> float:
+    """When to ask again, in monotonic time: at the job's next second, or as soon as the pause is over."""
+    source = job.source if isinstance(job, ScheduledChunk) else job
+    seconds = source.feeds[0].seconds if source is not None else ()
+    if not seconds:
+        return earliest
+    clock = time.time() - time.monotonic()
+    return next_look(earliest + clock, seconds) - clock
 
 
 class SourceCoordinator:
@@ -204,7 +219,7 @@ class SourceCoordinator:
                             next_heartbeat = now + 2.0
                         for code, future in list(active.items()):
                             if future.done():
-                                due[code] = future.result() + cooldown
+                                due[code] = next_due(plan.get(code), future.result() + cooldown)
                                 del active[code]
                         if now >= next_refresh:
                             sync = self._plan()

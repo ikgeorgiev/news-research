@@ -1,3 +1,10 @@
+# The app runs for weeks, so old log lines make room for new ones.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
     image: postgres:16-alpine
@@ -22,25 +29,31 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     restart: unless-stopped
+    logging: *logging
+    # Downloads that have started may finish before it stops.
+    stop_grace_period: 40s
     env_file:
       - ./.env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cef}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-cef_news}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:${FRONTEND_PORT:-3005},http://127.0.0.1:${FRONTEND_PORT:-3005}}
       TICKERS_CSV_PATH: /app/data/cef_tickers.csv
-      FINANCIALCONTENT_STATE_PATH: /app/data/financialcontent.sqlite
-      MARKETMINUTE_STATE_PATH: /app/data/marketminute.sqlite
+      FINANCIALCONTENT_STATE_PATH: /app/state/financialcontent.sqlite
+      MARKETMINUTE_STATE_PATH: /app/state/marketminute.sqlite
     volumes:
       - ./data:/app/data
+      - discovery_state:/app/state
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
       test:
         ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status == 200 else 1)"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 12
-      start_period: 20s
+      retries: 4
+      start_period: 60s
+      start_interval: 2s
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8001}:8000"
 
@@ -51,16 +64,18 @@ services:
       args:
         NEXT_PUBLIC_API_BASE: ${NEXT_PUBLIC_API_BASE:?NEXT_PUBLIC_API_BASE must be set for the frontend build}
     restart: unless-stopped
+    logging: *logging
     depends_on:
       backend:
         condition: service_healthy
     healthcheck:
       test:
         ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then((response) => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 12
-      start_period: 20s
+      retries: 4
+      start_period: 60s
+      start_interval: 2s
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-3005}:3000"
 
@@ -102,5 +117,6 @@ services:
 
 volumes:
   postgres_data:
+  discovery_state:
   prometheus_data:
   grafana_data:

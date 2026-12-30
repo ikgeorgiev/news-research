@@ -80,21 +80,22 @@ def test_single_404_is_retried_without_losing_releases(store):
     assert store.begin_listing(BW, now=161, interval=30) is not None
     store.finish_listing(BW, status=404, now=162)
     assert find(assess(store, now=170), BW)["status"] == "failed"
-    assert store.begin_listing(BW, now=221, interval=30) is None
+    assert store.begin_listing(BW, now=190, interval=30) is None
 
-    full(store, now=222, items=[item(1), item(0)])
-    assert store.claim_body(224)["url"] == item(1)["url"]
+    full(store, now=191, items=[item(1), item(0)])  # The next planned look
+    assert store.claim_body(193)["url"] == item(1)["url"]
     assert listing_route(store)["disabled"] is None and listing_route(store)["not_found"] == 0
 
 
-def test_fifth_404_in_a_row_holds_the_listing(store):
-    now, delays = 100, []
-    for _ in range(5):
+def test_sixth_404_in_a_row_holds_the_listing(store):
+    full(store, now=100)
+    now, delays = 200, []
+    for _ in range(6):
         assert store.begin_listing(BW, now=now, interval=30) is not None
         store.finish_listing(BW, status=404, now=now)
         delays.append(listing_route(store)["next_due"] - now)
         now = listing_route(store)["next_due"]
-    assert delays[:4] == [60, 120, 240, 480]
+    assert delays[:5] == [30, 60, 120, 240, 480]
     assert listing_route(store)["disabled"] == "404"
     assert store.begin_listing(BW, now=now + 90000, interval=30) is None
 

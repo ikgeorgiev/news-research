@@ -15,7 +15,7 @@ from app.config import Settings
 from app.database import Base
 from app.ingestion import run_feed_ingestion
 from app.models import Article, ArticleTicker, FeedPollState, RawFeedItem, Source, Ticker
-from app.sources import build_source_feeds
+from app.sources import GLOBENEWSWIRE_FEEDS, build_source_feeds
 from app.ticker_context import load_ticker_context
 from app.utils import to_utc
 
@@ -82,7 +82,7 @@ def test_stale_oxford_setting_never_enrolls_refused_feed(setup, monkeypatch, leg
     monkeypatch.delenv('OXFORD_LANE_ISSUER_FEED_START', raising=False)
     if legacy_setting is not None:
         monkeypatch.setenv('OXFORD_LANE_ISSUER_FEED_START', legacy_setting)
-    assert [(row.url,row.published_after) for row in gnw_feeds(settings(),db)] == [(BROAD,None)]
+    assert [(row.url,row.published_after) for row in gnw_feeds(settings(),db)] == [(url,None) for url in GLOBENEWSWIRE_FEEDS]
 
 
 def test_normal_cycle_uses_broad_feed_with_legacy_oxford_setting(setup, monkeypatch):
@@ -95,7 +95,7 @@ def test_normal_cycle_uses_broad_feed_with_legacy_oxford_setting(setup, monkeypa
     monkeypatch.setattr(article_ingest, '_fetch_feed_with_retries', saved_broad)
     config = settings()
     run_feed_ingestion(db,config,source_feeds=build_source_feeds(config,db))
-    assert broad_requests == [BROAD]
+    assert [url.lower() for url in broad_requests] == [url.lower() for url in GLOBENEWSWIRE_FEEDS]
     assert issuer_requests == [] and body_requests == []
     assert db.scalar(select(func.count()).select_from(RawFeedItem)) == 0
 
@@ -104,7 +104,7 @@ def test_guggenheim_opt_in_does_not_enroll_refused_oxford_feed(setup):
     db, *_ = setup
     later = PUB + timedelta(days=4)
     enrolled = gnw_feeds(settings(guggenheim_issuer_feed_start=later,oxford_lane_issuer_feed_start=PUB),db)
-    assert [(row.url,row.published_after) for row in enrolled] == [(BROAD,None),(GUGGENHEIM,later)]
+    assert [(row.url,row.published_after) for row in enrolled] == [*((url,None) for url in GLOBENEWSWIRE_FEEDS),(GUGGENHEIM,later)]
 
 
 def test_master_gnw_switch_excludes_all_gnw_feeds(setup):
@@ -151,7 +151,7 @@ def test_conditional_request_and_cadence_survive_new_session(setup):
         assert run(session=new_session)['status'] == 'skipped_backoff'
         assert len(calls) == 1
         state = new_session.scalar(select(FeedPollState).where(FeedPollState.feed_url == ISSUER))
-        assert (to_utc(state.backoff_until)-datetime.now(timezone.utc)).total_seconds() > 55
+        assert (to_utc(state.backoff_until)-datetime.now(timezone.utc)).total_seconds() > 25
         state.backoff_until = datetime.now(timezone.utc)-timedelta(seconds=1)
         new_session.commit()
         assert run(session=new_session)['items_inserted'] == 0

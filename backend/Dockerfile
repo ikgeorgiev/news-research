@@ -23,7 +23,8 @@ WORKDIR /app
 COPY backend /app/backend
 COPY data /app/data
 
-RUN chown -R appuser:appuser /app
+# The discovery state lives in a volume that is mounted here.
+RUN mkdir /app/state && chown -R appuser:appuser /app
 
 USER appuser
 WORKDIR /app/backend

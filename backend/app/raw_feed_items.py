@@ -11,8 +11,9 @@ from sqlalchemy.sql.dml import Insert
 
 from app.models import Article, RawFeedItem
 from app.pg_utils import hash_hex_to_signed_bigint
+from app.prnewswire_list import LISTING as PRNEWSWIRE_LISTING
 from app.release_matching import release_identity
-from app.utils import sha256_str, to_json_safe, to_utc
+from app.utils import article_content_hash, clean_summary_text, sha256_str, to_json_safe, to_utc
 
 if TYPE_CHECKING:
     from app.feed_entries import PreparedFeedEntry
@@ -383,6 +384,19 @@ def _persist_raw_feed_item(
     row.fetched_at = datetime.now(timezone.utc)
 
 
+def _complete_summary(db: Session, row: RawFeedItem, payload: dict, prepared: PreparedFeedEntry) -> None:
+    """PR Newswire's list has only the first words of a release. Its feeds bring more a little later."""
+    raw_summary = str(prepared.entry.get("summary") or "").strip()
+    article = db.get(Article, row.article_id) if row.article_id is not None else None
+    if article is None or len(raw_summary) <= len(payload.get("summary") or ""):
+        return
+    payload["summary"] = raw_summary
+    summary = clean_summary_text(raw_summary)
+    if summary and len(summary) > len(article.summary or ""):
+        article.summary = summary
+        article.content_hash = article_content_hash(article.title_normalized_hash, summary)
+
+
 def _preserve_alt_feed_url(
     db: Session,
     *,
@@ -412,6 +426,8 @@ def _preserve_alt_feed_url(
         return
     alt: list[str] = list(payload.get("_alt_feed_urls") or [])
     if feed_url not in alt:
+        if row.feed_url == PRNEWSWIRE_LISTING:
+            _complete_summary(db, row, payload, prepared)
         alt.append(feed_url)
         payload["_alt_feed_urls"] = sorted(set(alt))
         row.raw_payload_json = payload

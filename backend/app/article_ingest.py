@@ -1,6 +1,7 @@
 """Feed-level ingestion orchestration: polling, entry processing, commit, and telemetry."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -27,6 +28,7 @@ from app.feed_entries import (
     matches_detached_raw_row,
     prepare_feed_entries,
     prioritize_feed_matches,
+    split_fund_releases,
 )
 from app.feed_runtime import (
     _extract_retry_after_seconds,
@@ -62,6 +64,8 @@ from app.sources import (
     is_source_article_url,
 )
 from app.settled_entries import (
+    RECHECK_INTERVAL,
+    SettledEntry,
     entry_fingerprint,
     is_recorded,
     recall_settled_entries,
@@ -552,7 +556,10 @@ def ingest_feed(
     failure_backoff_base_seconds: float = 30.0,
     failure_backoff_max_seconds: float = 600.0,
     symbol_keywords: dict[str, SymbolKeywordProfile | frozenset[str]] | None = None,
+    address: str | None = None,
+    read_entries: Callable[[bytes, datetime], list[dict[str, str]]] | None = None,
 ) -> IngestFeedResult:
+    """Read one feed and save its releases. `feed_url` names the feed, `address` is what to ask now."""
     issuer_baseline_cutoff = None
     if issuer_baseline_required:
         active, issuer_baseline_cutoff = _resolve_issuer_baseline(
@@ -603,6 +610,8 @@ def ingest_feed(
         )
         if issuer_baseline_required and issuer_baseline_cutoff is None:
             conditional_headers = {}
+        if read_entries is not None:
+            conditional_headers = {"Accept": "text/html"}
         feed_fetch_timeout = (
             feed_poll_timeout_seconds
             if feed_poll_timeout_seconds is not None
@@ -613,10 +622,10 @@ def ingest_feed(
         db.commit()
         fetch_started = time.perf_counter()
         if issuer_feed_start is not None:
-            response = _fetch_issuer_feed(feed_url, feed_fetch_timeout, conditional_headers)
+            response = _fetch_issuer_feed(address or feed_url, feed_fetch_timeout, conditional_headers)
         else:
             response = _fetch_feed_with_retries(
-                feed_url=feed_url,
+                feed_url=address or feed_url,
                 timeout_seconds=feed_fetch_timeout,
                 max_attempts=fetch_max_attempts,
                 backoff_seconds=fetch_backoff_seconds,
@@ -630,7 +639,9 @@ def ingest_feed(
             raise ValueError("A fresh full issuer response is required for the daily baseline")
         source_name = clamp_label(article_source_name or source.name)
         entries = []
-        if status_code != 304:
+        if read_entries is not None:
+            entries = read_entries(response.content, feed_received_at)
+        elif status_code != 304:
             parsed = feedparser.parse(response.content)
             entries = list(getattr(parsed, "entries", []) or [])
             if issuer_feed_start is not None and (parsed.bozo or not parsed.feed.get("title")):
@@ -638,7 +649,7 @@ def ingest_feed(
             feed_title = parsed.feed.get("title") if isinstance(parsed.feed, dict) else None
             if source.code not in {"businesswire", "yahoo"} and feed_title:
                 source_name = clamp_label(str(feed_title))
-            items_seen = len(entries)
+        items_seen = len(entries)
 
         now_utc = datetime.now(timezone.utc)
         prepared_entries = prepare_feed_entries(
@@ -699,6 +710,15 @@ def ingest_feed(
             recorded_pairs=recorded_pairs,
             now=now_utc,
         )
+        if read_entries is not None:
+            prepared_entries, other_news = split_fund_releases(
+                db, prepared_entries, feed_url, known_symbols, symbol_keywords,
+            )
+            for item in other_news:
+                settled_entries[entry_fingerprint(item)] = SettledEntry(
+                    attached=is_recorded(item, recorded_guids, recorded_pairs),
+                    recheck_at=now_utc + RECHECK_INTERVAL,
+                )
 
         provider_name = clamp_label(source.name)
         page_config = PAGE_FETCH_CONFIGS.get(source.code)
@@ -868,7 +888,8 @@ def ingest_feed(
                 db, source_id=source.id, feed_url=feed_url, context=settled_context, entries=settled_entries,
             )
         if issuer_feed_start is not None:
-            feed_state.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=60)
+            # A second limit, in case the schedule ever asks more than once a minute.
+            feed_state.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=30)
     except Exception as exc:
         db.rollback()
         status = "failed"

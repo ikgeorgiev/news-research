@@ -50,14 +50,29 @@ Existing installations should run `python migrate.py` from `backend/` before sta
 - `monitoring/` — Prometheus config/alerts and provisioned Grafana dashboard
 - `docs/architecture.md` — detailed ingestion, enrichment, reader archive, discovery worker, and monitoring notes
 
-## Quickstart (Recommended: Docker DB + Local App)
-
-Keep PostgreSQL in Docker and run backend/frontend locally with hot reload:
+## Everyday Use
 
 1. **Create `.env` from template** (repo root `.env` is the single canonical env file):
    ```powershell
    Copy-Item .env.example .env
    ```
+2. **Build and start the app in Docker**
+   ```powershell
+   .\start
+   ```
+3. **Open** http://127.0.0.1:3005
+
+You need `.\start` only once. Docker then starts the app when you sign in to Windows, and again after a crash or after the computer sleeps. No terminal has to stay open. For this, Docker Desktop itself has to start with Windows (*Settings → General → Start Docker Desktop when you sign in*). `.\start` tells you when that is off.
+
+- **Update:** get the new version with `git pull`, then run `.\start` again. The running copy keeps working while the new one is built.
+- **Stop:** `.\stop`. The app then stays off until the next `.\start`. PostgreSQL keeps running.
+- **Look at the log:** `docker compose logs --tail 100 backend`
+
+## Development (Docker DB + Local App)
+
+Keep PostgreSQL in Docker and run backend/frontend locally with hot reload. Both ways use the same addresses and the same database, so only one can run at a time. Run `.\stop` first when the app runs in Docker.
+
+1. **Create `.env`** as above.
 2. **Start PostgreSQL, the backend and the frontend in one terminal**
    ```powershell
    .\dev -StartDb
@@ -92,15 +107,11 @@ npm ci
 npm run dev
 ```
 
-## Full Docker Startup
+## Docker Notes
 
-```bash
-cp .env.example .env
-docker compose up --build
-```
-
+- `.\start` builds and runs the `db`, `backend` and `frontend` services of `docker-compose.yml`. On other systems use `docker compose up -d --build` with `NEXT_PUBLIC_API_BASE` set.
 - Published Compose ports bind to `127.0.0.1` by default (`POSTGRES_PORT=5433`, `BACKEND_PORT=8001`, `FRONTEND_PORT=3005`).
-- The backend mounts `./data:/app/data` for `cef_tickers.csv`, `fund_preferreds.csv` and optional SQLite discovery state. Archived reader bodies live in PostgreSQL (`article_bodies`), and the frontend container has no filesystem mount.
+- The backend mounts `./data:/app/data` for `cef_tickers.csv` and `fund_preferreds.csv`. The SQLite discovery state lives in the `discovery_state` volume. The first start copies the state that `.\dev` keeps in `data/`. Archived reader bodies live in PostgreSQL (`article_bodies`), and the frontend container has no filesystem mount.
 - Before exposing beyond localhost, replace placeholder values in `.env` (`POSTGRES_PASSWORD`, `GRAFANA_PASSWORD`, `ADMIN_API_KEY`). If running behind a reverse proxy, set `BEHIND_PROXY=true` and `TRUSTED_PROXY_IPS`.
 
 ## Monitoring (Prometheus + Grafana)
@@ -180,6 +191,6 @@ For PostgreSQL 16 integration tests, point both `DATABASE_URL` and `CEF_DISPOSAB
 ## Troubleshooting
 
 - **Next.js lock error (`Unable to acquire lock ... .next/dev/lock`):** remove `frontend\.next\dev\lock` (or clear `frontend\.next\dev`) and re-run `.\dev-frontend.ps1`.
-- **Port conflicts:** pass `-Port` to `dev-backend.ps1` / `dev-frontend.ps1`. If changing `POSTGRES_PORT` from `5433`, update the port in `DATABASE_URL` to match.
+- **Port conflicts:** the app runs either from `.\start` or from `.\dev`, not both. For another copy pass `-Port` to `dev-backend.ps1` / `dev-frontend.ps1`. If changing `POSTGRES_PORT` from `5433`, update the port in `DATABASE_URL` to match.
 
 See [docs/architecture.md](docs/architecture.md) for full details on scheduling, enrichment, retention, discovery workers, and metrics.

@@ -10,6 +10,7 @@ from app.config import Settings
 from app.ingestion import run_feed_ingestion
 from app.models import Article, FeedPollState, RawFeedItem
 from app.sources import GLOBENEWSWIRE_FEEDS, GNW_CATEGORY_FEEDS, build_source_feeds, seed_sources
+from app.utils import to_utc
 from scripts.gnw_category_timing import build_report
 from tests.helpers import seed_ticker
 
@@ -44,6 +45,40 @@ def test_activation_is_explicit_and_continuous_across_weekends(db_session):
     assert urls(active, START - timedelta(seconds=1)) == GLOBENEWSWIRE_FEEDS
     assert urls(active, START + timedelta(days=1)) == [*GLOBENEWSWIRE_FEEDS, *GNW_CATEGORY_FEEDS]
     assert not urls(settings(source_enable_gn=False, globenewswire_category_start=START), PUBLISHED)
+
+
+def test_each_minute_asks_the_other_spelling_so_no_copy_is_a_minute_old(db_session):
+    rss, atom = next(s for s in build_source_feeds(settings(), db_session) if s.code == "globenewswire").feeds
+    assert rss.seconds != atom.seconds and atom.url == rss.url.replace("/RssFeed/", "/AtomFeed/")
+    for feed, other in ((rss, rss.url.replace("/RssFeed/", "/rssfeed/")), (atom, atom.url.replace("/AtomFeed/", "/atomfeed/"))):
+        asked = [feed.address(PUBLISHED + timedelta(minutes=minute)) for minute in range(3)]
+        assert asked == [feed.url, other, feed.url] and other != feed.url
+
+
+def test_both_forms_of_a_feed_save_the_same_release_once(db_session, monkeypatch):
+    seed_ticker(db_session, symbol="HERZ", fund_name="Herzfeld Credit Income Fund")
+    text = "Herzfeld Credit Income Fund (NASDAQ: HERZ) shared its latest monthly update."
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    minute = now.replace(second=0)
+    forms = {
+        "rss": f"""<rss version="2.0"><channel><title>Press releases</title><item><title>{TITLE}</title><guid>{WIRE}</guid>
+            <link>{WIRE}</link><description>{text}</description><pubDate>{minute:%a, %d %b %Y %H:%M} GMT</pubDate></item></channel></rss>""",
+        "atom": f"""<feed xmlns="http://www.w3.org/2005/Atom"><title type="text">Press releases</title><entry><id>{WIRE}</id>
+            <title type="text">{TITLE}</title><summary type="html">{text}</summary><published>{minute:%Y-%m-%dT%H:%M}:12Z</published>
+            <updated>{now:%Y-%m-%dT%H:%M:%S}Z</updated><link rel="alternate" href="{WIRE}" /></entry></feed>""",
+    }
+    monkeypatch.setattr(article_ingest, "_fetch_feed_with_retries", lambda *, feed_url, **_: httpx.Response(
+        200, content=forms["atom" if "/atomfeed/" in feed_url.lower() else "rss"].encode(), request=httpx.Request("GET", feed_url)))
+    config = settings(source_enable_yahoo=False)
+    feeds = build_source_feeds(config, db_session)
+    seed_sources(db_session, feeds)
+    for expected in (1, 0, 0):
+        details, _, added, errors, _ = run_feed_ingestion(db_session, config, source_feeds=feeds)
+        assert (added, errors, [d["items_seen"] for d in details]) == (expected, 0, [1, 1])
+    assert db_session.scalar(select(func.count()).select_from(Article)) == 1
+    row = db_session.scalar(select(RawFeedItem))
+    assert [row.feed_url, *row.raw_payload_json["_alt_feed_urls"]] == GLOBENEWSWIRE_FEEDS
+    assert to_utc(row.raw_pub_date) == to_utc(db_session.scalar(select(Article.published_at))) == minute
 
 
 def response(url, link, published):
@@ -97,14 +132,14 @@ def test_categories_share_one_article_and_keep_first_receipts(db_session, monkey
         return added
 
     assert poll([gnw]) == 0
-    assert len(calls) == 3 and not notifications
+    assert len(calls) == 4 and not notifications
     assert db.scalar(select(func.count()).select_from(RawFeedItem)) == 0
-    assert poll([gnw]) == 0 and len(calls) == 3
+    assert poll([gnw]) == 0 and len(calls) == 4
     db.execute(update(FeedPollState).values(backoff_until=None))
     db.commit()
     dates.insert(0, PUBLISHED)
     assert poll([yahoo, gnw] if yahoo_first else [gnw, yahoo]) == 1
-    assert len(calls) == 6 and all(h["If-None-Match"] == '"abc"' for _, h in calls[3:])
+    assert len(calls) == 8 and all(h["If-None-Match"] == '"abc"' for _, h in calls[4:])
     assert db.scalar(select(func.count()).select_from(Article)) == 1
     assert db.scalar(select(func.count()).select_from(RawFeedItem)) == 2
     wire = db.scalar(select(RawFeedItem).where(RawFeedItem.raw_link == WIRE))

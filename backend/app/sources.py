@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -21,6 +22,7 @@ from app.config import Settings
 from app.issuer_window import issuer_session
 from app.models import Source, Ticker
 from app.monitoring import observe_source_page_request
+from app.prnewswire_list import LISTING as PRNEWSWIRE_LISTING, LOOKS as PRNEWSWIRE_LOOKS, fresh_address, read_entries
 from app.release_matching import release_identity
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,12 @@ class FeedDef:
     persistence_policy_override: str | None = None
     article_source_name: str = ""
     published_after: datetime | None = None
+    # Seconds after each whole minute when it is asked. Without them it is asked after every cooldown.
+    seconds: tuple[float, ...] = ()
+    # The address to ask now, where a site answers a repeated address with a stored copy.
+    address: Callable[[datetime], str] | None = None
+    # Reads a page of all news in place of a feed. Only releases that name a fund are kept.
+    read_entries: Callable[[bytes, datetime], list[dict[str, str]]] | None = None
 
 
 PRNEWSWIRE_FEEDS: list[str] = [
@@ -62,29 +70,45 @@ PRNEWSWIRE_FEEDS: list[str] = [
     "https://www.prnewswire.com/rss/financial-services-latest-news/dividends-list.rss",
 ]
 
+# GlobeNewswire publishes each feed as RSS and as Atom, with the same releases and links.
 GLOBENEWSWIRE_FEEDS: list[str] = [
     "https://www.globenewswire.com/RssFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies",
+    "https://www.globenewswire.com/AtomFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies",
 ]
+
+GUGGENHEIM_FEED = "https://www.globenewswire.com/rssfeed/organization/tFnNZMqUlNlLAjnUc5umPA=="
 
 # Published links from https://www.globenewswire.com/rss/list. One release
 # can appear under multiple industries as well as a subject code.
 GNW_CATEGORY_FEEDS = {
     "https://www.globenewswire.com/RssFeed/industry/8777-Investment%20Services/feedTitle/GlobeNewswire%20-%20Industry%20News%20on%20Investment%20Services": "Investment Services",
+    "https://www.globenewswire.com/AtomFeed/industry/8777-Investment%20Services/feedTitle/GlobeNewswire%20-%20Industry%20News%20on%20Investment%20Services": "Investment Services",
     "https://www.globenewswire.com/RssFeed/industry/8000-Financials/feedTitle/GlobeNewswire%20-%20Industry%20News%20on%20Financials": "Financials",
     "https://www.globenewswire.com/RssFeed/subjectcode/67-Management%20Statements/feedTitle/GlobeNewswire%20-%20Management%20Statements": "Management Statements",
 }
 
+# Business Wire keeps its feeds for five minutes. FinancialContent has its releases first.
 BUSINESSWIRE_FEEDS: list[FeedDef] = [
     FeedDef(
         url="https://feed.businesswire.com/rss/home/?rss=G1QFDERJXkJeGVtYXg==",
         article_source_name="Business Wire",
+        seconds=(15,),
     ),
     FeedDef(
         url="https://feed.businesswire.com/rss/home/?rss=G1QFDERJXkJeGFNTXg==",
         persistence_policy_override=POLICY_VALIDATED_MAPPING_REQUIRED,
         article_source_name="Business Wire",
+        seconds=(15,),
     ),
 ]
+
+# PR Newswire keeps its feeds for up to 10 minutes. They fill in what its list of all releases misses.
+PRNEWSWIRE_FEED_SECONDS = (30,)
+# GlobeNewswire shows most releases 45 to 55 seconds after their time and the rest by 75.
+GLOBENEWSWIRE_RSS_SECONDS = (57,)
+GLOBENEWSWIRE_ATOM_SECONDS = (17,)
+# Yahoo has copies minutes later. Its requests are spread over the 20 seconds between two looks.
+YAHOO_INTERVAL = 20
 
 FEED_POLICY_REGISTRY: dict[str, list[FeedDef]] = {
     "businesswire": BUSINESSWIRE_FEEDS,
@@ -372,19 +396,21 @@ def build_yahoo_feed_urls(symbols: list[str], chunk_size: int) -> list[str]:
     return urls
 
 
-def _build_feed_defs(
-    urls: list[str],
-    *,
-    article_source_name: str,
-    persistence_policy_override: str | None = None,
-) -> list[FeedDef]:
+def _globenewswire_address(url: str) -> Callable[[datetime], str]:
+    """The site keeps each address for a minute. It uses two spellings for its feeds, asked here in turn."""
+    spellings = {"/RssFeed/": "/rssfeed/", "/rssfeed/": "/RssFeed/", "/AtomFeed/": "/atomfeed/"}
+    here = next(spelling for spelling in spellings if spelling in url)
+    return lambda now: url.replace(here, spellings[here]) if now.minute % 2 else url
+
+
+def _yahoo_feeds(urls: list[str]) -> list[FeedDef]:
     return [
         FeedDef(
             url=url,
-            persistence_policy_override=persistence_policy_override,
-            article_source_name=article_source_name,
+            article_source_name="Yahoo Finance",
+            seconds=tuple(round(YAHOO_INTERVAL * (look + index / len(urls)), 1) for look in range(60 // YAHOO_INTERVAL)),
         )
-        for url in urls
+        for index, url in enumerate(urls)
     ]
 
 
@@ -398,10 +424,7 @@ def build_source_feeds(settings: Settings, db: Session, *, now: datetime | None 
                 code="yahoo",
                 name="Yahoo Finance",
                 base_url="https://feeds.finance.yahoo.com",
-                feeds=_build_feed_defs(
-                    build_yahoo_feed_urls(symbols, settings.yahoo_chunk_size),
-                    article_source_name="Yahoo Finance",
-                ),
+                feeds=_yahoo_feeds(build_yahoo_feed_urls(symbols, settings.yahoo_chunk_size)),
             )
         )
 
@@ -411,34 +434,45 @@ def build_source_feeds(settings: Settings, db: Session, *, now: datetime | None 
                 code="prnewswire",
                 name="PR Newswire",
                 base_url="https://www.prnewswire.com",
-                feeds=_build_feed_defs(
-                    PRNEWSWIRE_FEEDS,
-                    article_source_name="PR Newswire",
-                ),
+                feeds=[
+                    FeedDef(
+                        url=PRNEWSWIRE_LISTING,
+                        article_source_name="PR Newswire",
+                        seconds=PRNEWSWIRE_LOOKS,
+                        address=fresh_address,
+                        read_entries=read_entries,
+                    ),
+                    *(
+                        FeedDef(url=url, article_source_name="PR Newswire", seconds=PRNEWSWIRE_FEED_SECONDS)
+                        for url in PRNEWSWIRE_FEEDS
+                    ),
+                ],
             )
         )
 
     if settings.source_enable_gn:
-        gnw_feeds = _build_feed_defs(GLOBENEWSWIRE_FEEDS, article_source_name="GlobeNewswire")
+        subscriptions: list[tuple[str, datetime | None]] = [(url, None) for url in GLOBENEWSWIRE_FEEDS]
         if (settings.guggenheim_issuer_feed_start is not None
                 and issuer_session(settings.guggenheim_issuer_feed_start, now)[0]):
-            gnw_feeds.append(FeedDef(
-                url="https://www.globenewswire.com/rssfeed/organization/tFnNZMqUlNlLAjnUc5umPA==",
-                article_source_name="GlobeNewswire",
-                published_after=settings.guggenheim_issuer_feed_start,
-            ))
+            subscriptions.append((GUGGENHEIM_FEED, settings.guggenheim_issuer_feed_start))
         category_start = settings.globenewswire_category_start
         if category_start and category_start <= (now or datetime.now(timezone.utc)):
-            gnw_feeds.extend(
-                FeedDef(url=url, article_source_name="GlobeNewswire", published_after=category_start)
-                for url in GNW_CATEGORY_FEEDS
-            )
+            subscriptions.extend((url, category_start) for url in GNW_CATEGORY_FEEDS)
         source_feeds.append(
             SourceFeed(
                 code="globenewswire",
                 name="GlobeNewswire",
                 base_url="https://rss.globenewswire.com",
-                feeds=gnw_feeds,
+                feeds=[
+                    FeedDef(
+                        url=url,
+                        article_source_name="GlobeNewswire",
+                        published_after=start,
+                        seconds=GLOBENEWSWIRE_ATOM_SECONDS if "/AtomFeed/" in url else GLOBENEWSWIRE_RSS_SECONDS,
+                        address=_globenewswire_address(url),
+                    )
+                    for url, start in subscriptions
+                ],
             )
         )
 

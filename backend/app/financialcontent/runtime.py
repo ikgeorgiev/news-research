@@ -43,6 +43,7 @@ from app.financialcontent.structured_body import build_reader_document, write_re
 from app.financialcontent.title_names import load_selection_context
 from app.models import Source
 from app.page_access import retry_deadline
+from app.release_clock import next_look
 
 logger = logging.getLogger(__name__)
 MAX_LISTING_BYTES = 4 * 1024 * 1024
@@ -50,6 +51,14 @@ REQUEST_SECONDS = 15
 RESTART_SECONDS = 30
 # FinancialContent routes read by financialcontent_gnw instead of the Business Wire parser.
 COPIED_LISTINGS = {GNW_ROUTE: GNW_LISTING, ACN_ROUTE: ACN_LISTING}
+# Seconds after each whole minute when a listing is read. FinancialContent shows a Business Wire
+# release 2 to 5 seconds after its minute, MarketMinute 10 to 60. The other listings wait, so
+# that a slow answer cannot hold those up.
+LOOKS: dict[str, tuple[float, ...]] = {
+    "financialcontent-bw-index": (4, 8),
+    marketminute.ROUTE: (22, 45),
+}
+QUIET_LOOK = (20.0,)
 
 # 02:00 Kyiv is normally 7 PM in New York. Fund releases continue well past 5 PM there.
 LISTING_CLOSE_HOUR = 26
@@ -236,7 +245,8 @@ class FinancialContentWorker:
                 for route, url in self.enabled_routes(now).items():
                     if self.stop_event.is_set() or not self.session(datetime.now(timezone.utc))[0]:
                         break
-                    interval = 30 if route == "financialcontent-bw-index" else 60
+                    moment = time.time()
+                    interval = next_look(moment + 1, LOOKS.get(route, QUIET_LOOK)) - moment
                     await self.poll_listing(client, route, url, interval, context)
             status = (
                 "running"
@@ -263,14 +273,16 @@ class FinancialContentWorker:
                     now=time.time(),
                 ),
             }
-            await asyncio.sleep(0.5)
+            moment = time.time()
+            seconds = {second for route in self.enabled_routes(now) for second in LOOKS.get(route, QUIET_LOOK)}
+            await asyncio.sleep(min(0.5, max(0.01, next_look(moment, seconds) - moment)))
 
     async def poll_listing(
         self,
         client: httpx.AsyncClient,
         route: str,
         url: str,
-        interval: int,
+        interval: float,
         context: Any,
     ) -> None:
         assert self.store is not None
@@ -318,11 +330,13 @@ class FinancialContentWorker:
         assert self.store is not None
         while not self.stop_event.is_set():
             active, _, _ = self.session(datetime.now(timezone.utc))
+            item = None
             if active and self.source_enabled:
                 item = self.store.claim_body(time.time(), allowed_routes=self.enabled_routes())
-                if item:
-                    await self.process_body(client, item)
-            await asyncio.sleep(0.5)
+            if item:
+                await self.process_body(client, item)
+            # Releases often come out several at a time, so the next one follows at once.
+            await asyncio.sleep(0 if item else 0.2)
 
     async def process_body(self, client: httpx.AsyncClient, item: dict[str, Any]) -> None:
         assert self.store is not None

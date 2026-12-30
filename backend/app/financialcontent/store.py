@@ -15,9 +15,9 @@ from app.financialcontent.marketminute import GNW_ROUTE
 from app.financialcontent.selection import listing_candidate_reason
 
 _TERMINAL_HTTP_STATUSES = frozenset({301, 302, 303, 307, 308, 400, 401, 403, 404, 410})
-# These listings sometimes return one 404 and then recover. Retry after 1, 2, 4 and
-# 8 minutes, and hold the route only if the page is still missing.
-_LISTING_404_LIMIT = 5
+# These listings sometimes return one 404 and then recover. Retry at the next planned
+# look, then after 1, 2, 4 and 8 minutes, and hold the route only if the page is still missing.
+_LISTING_404_LIMIT = 6
 
 
 class Store:
@@ -229,9 +229,11 @@ class Store:
                 # Retain validators, but never advance a negative availability bound.
                 return 0
             if status != 200 or error or not items:
+                # One failure after a good answer costs nothing but that look.
+                wait = 0 if row["last_success"] else 60 * 2 ** max(0, not_found - 2)
                 db.execute(
                     "UPDATE fc_route SET last_success=NULL, next_due=MAX(next_due, ?) WHERE name=?",
-                    (max(now + (60 * 2 ** (not_found - 1) if retry_404 else 60), retry_until), route),
+                    (max(now + wait, retry_until), route),
                 )
                 return 0
             baseline = row["last_keys"] is None

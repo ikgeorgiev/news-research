@@ -6,7 +6,11 @@ from datetime import datetime
 import re
 from urllib.parse import urlparse
 
+from sqlalchemy.orm import Session
+
 from app.constants import MIN_PERSIST_CONFIDENCE
+from app.financialcontent.selection import candidate_reason
+from app.financialcontent.title_names import load_selection_context
 from app.models import RawFeedItem
 from app.ticker_context import SymbolKeywordProfile
 from app.ticker_extraction import (
@@ -24,6 +28,12 @@ LANGUAGE_SEGMENT_PATTERN = re.compile(
 # Common 2-letter country/section URL prefixes that are not reliable language
 # indicators when appearing as the very first path segment without a subtag.
 AMBIGUOUS_LEADING_SEGMENTS = frozenset({"us", "gb", "au", "nz", "ir", "pr", "uk", "ca"})
+# Law firms advertise each lawsuit again and again. Those notices name a fund but are not its news.
+LAW_FIRM_NOTICE = re.compile(
+    r"\b(?:law firm|law offices?|LLP|class action|lead plaintiff|(?:shareholder|investor|deadline) alert|"
+    r"upcoming deadline|securities (?:fraud|litigation|investigation)|levi & korsinsky|suewallst)\b",
+    re.IGNORECASE,
+)
 BUSINESSWIRE_GUID_LANG_PATTERN = re.compile(
     r"^(?:bw:\d+:|\d+)([a-z]{2}(?:-(?:[a-z]{2}|[a-z]{4}|\d{3}))?)$",
     re.IGNORECASE,
@@ -207,6 +217,9 @@ def prepare_feed_entries(
         raw_pub_date = parse_datetime(entry.get("published"))
         if raw_pub_date is None and "updated" in entry:
             raw_pub_date = parse_datetime(entry["updated"])
+        if raw_pub_date is not None and source_code == "globenewswire":
+            # Its Atom feeds also give the second. Without it, both copies of an entry are equal.
+            raw_pub_date = raw_pub_date.replace(second=0)
         published_at = raw_pub_date or now_utc
         raw_guid = str(entry.get("id") or entry.get("guid") or "").strip() or None
         prepared.append(
@@ -226,6 +239,31 @@ def prepare_feed_entries(
     return prepared
 
 
+def _feed_text_matches(
+    prepared: PreparedFeedEntry,
+    feed_url: str,
+    known_symbols: set[str],
+    symbol_keywords: dict[str, SymbolKeywordProfile | frozenset[str]] | None,
+) -> bool:
+    try:
+        summary = clean_summary_text(
+            str(prepared.entry.get("summary") or prepared.entry.get("description") or "").strip()
+        )
+        hits = extract_entry_tickers(
+            prepared.title,
+            summary or "",
+            prepared.raw_link,
+            feed_url,
+            known_symbols,
+            symbol_keywords=symbol_keywords,
+        )
+        return max_ticker_confidence(hits) >= MIN_PERSIST_CONFIDENCE
+    except Exception:
+        # Classification errors must retain the existing per-entry fault
+        # isolation instead of failing the whole response during scheduling.
+        return False
+
+
 def prioritize_feed_matches(
     entries: list[PreparedFeedEntry],
     feed_url: str,
@@ -240,22 +278,29 @@ def prioritize_feed_matches(
     ready: list[PreparedFeedEntry] = []
     remaining: list[PreparedFeedEntry] = []
     for prepared in entries:
-        try:
-            summary = clean_summary_text(
-                str(prepared.entry.get("summary") or prepared.entry.get("description") or "").strip()
-            )
-            hits = extract_entry_tickers(
-                prepared.title,
-                summary or "",
-                prepared.raw_link,
-                feed_url,
-                known_symbols,
-                symbol_keywords=symbol_keywords,
-            )
-            matched = max_ticker_confidence(hits) >= MIN_PERSIST_CONFIDENCE
-        except Exception:
-            # Classification errors must retain the existing per-entry fault
-            # isolation instead of failing the whole response during scheduling.
-            matched = False
+        matched = _feed_text_matches(prepared, feed_url, known_symbols, symbol_keywords)
         (ready if matched else remaining).append(prepared)
     return ready + remaining
+
+
+def split_fund_releases(
+    db: Session,
+    entries: list[PreparedFeedEntry],
+    feed_url: str,
+    known_symbols: set[str],
+    symbol_keywords: dict[str, SymbolKeywordProfile | frozenset[str]] | None,
+) -> tuple[list[PreparedFeedEntry], list[PreparedFeedEntry]]:
+    """Separate the entries of an all-news list that name a fund from all others.
+
+    Each of the others would cost a page request, only to find no fund on it.
+    """
+    context = load_selection_context(db) if entries else None
+    funds: list[PreparedFeedEntry] = []
+    others: list[PreparedFeedEntry] = []
+    for prepared in entries:
+        named = not LAW_FIRM_NOTICE.search(prepared.title) and (
+            _feed_text_matches(prepared, feed_url, known_symbols, symbol_keywords)
+            or candidate_reason(prepared.title, context) is not None
+        )
+        (funds if named else others).append(prepared)
+    return funds, others

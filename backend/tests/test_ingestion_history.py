@@ -12,6 +12,7 @@ from app.config import Settings
 from app.ingestion_history import RoutinePolls, daily_ingestion_activity
 from app.models import IngestionPollDaily, IngestionRun, Source
 from app.source_scheduler import SourceCoordinator
+from app.sources import BUSINESSWIRE_FEEDS, SourceFeed
 from tests.helpers import FakeRssResponse, call_ingest
 
 
@@ -123,7 +124,7 @@ def test_the_scheduler_saves_its_counts_when_it_stops(db_session, monkeypatch):
     settings = Settings(_env_file=None, ingestion_max_workers=1, ingest_cooldown_seconds=0)
     coordinator = SourceCoordinator(settings, sessionmaker(db_session.get_bind()), stop)
     monkeypatch.setattr(coordinator, "_plan", lambda: {
-        "source_feeds": [type("Feed", (), {"code": "businesswire", "feeds": [1]})()],
+        "source_feeds": [SourceFeed("businesswire", "Business Wire", "", BUSINESSWIRE_FEEDS)],
         "ticker_sync": dict(loaded=0, created=0, updated=0, unchanged=0),
     })
     monkeypatch.setattr(coordinator, "_maintenance", lambda _: None)

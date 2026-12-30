@@ -1,5 +1,6 @@
 """Real locks and concurrent sessions, only on the explicit disposable DB."""
 
+from dataclasses import replace
 import threading
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import Settings
 from app.scheduler import IngestionScheduler
+from app.sources import BUSINESSWIRE_FEEDS, GLOBENEWSWIRE_FEEDS
 
 
 @pytest.fixture
@@ -55,9 +57,12 @@ def test_leader_lock_survives_worker_commits_and_excludes_second_owner(pg):
 
 def test_actual_ingestion_repolls_bw_while_gnw_is_slow(pg, monkeypatch):
     engine, factory = pg
-    from app.sources import BUSINESSWIRE_FEEDS
     from app.models import Ticker
 
+    # One slow job, and one that is asked again after every pause instead of once a minute.
+    fast = [replace(feed, seconds=()) for feed in BUSINESSWIRE_FEEDS]
+    monkeypatch.setattr("app.sources.BUSINESSWIRE_FEEDS", fast)
+    monkeypatch.setattr("app.sources.GLOBENEWSWIRE_FEEDS", GLOBENEWSWIRE_FEEDS[:1])
     settings = Settings(
         _env_file=None,
         scheduler_enabled=True,
@@ -87,7 +92,7 @@ def test_actual_ingestion_repolls_bw_while_gnw_is_slow(pg, monkeypatch):
         if "globenewswire.com" in feed_url:
             slow_started.set()
             assert release.wait(5)
-        elif feed_url == BUSINESSWIRE_FEEDS[0].url and counts[feed_url] >= 2:
+        elif feed_url == fast[0].url and counts[feed_url] >= 2:
             fast_repeated.set()
         return httpx.Response(
             200,

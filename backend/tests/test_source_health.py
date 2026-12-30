@@ -47,7 +47,7 @@ def test_repeated_failures_and_lasting_refusals_are_reported(db_session, config)
     fail(db_session, "https://example.invalid/feed-no-longer-polled", 9)
     assert feed_problems(db_session, config, NOW) == {
         "Business Wire": "not answering",
-        "PR Newswire": f"1 of {len(PRNEWSWIRE_FEEDS)} feeds not answering",
+        "PR Newswire": f"1 of {len(PRNEWSWIRE_FEEDS) + 1} feeds not answering",  # Its own list counts too.
     }
     db_session.scalars(select(Source).where(Source.code == "businesswire")).one().enabled = False
     db_session.commit()
