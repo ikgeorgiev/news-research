@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 import json
 from ipaddress import IPv4Network, IPv6Network, ip_address
+import signal
 import time
 from typing import Annotated, Sequence
 
@@ -92,12 +93,21 @@ def _client_ip_from_forwarded_chain(
     return candidate
 
 
+def _server_is_stopping() -> bool:
+    """Uvicorn waits for open streams before it stops, but does not tell them to end.
+
+    Its signal handler is a method of the running server, which does know.
+    """
+    server = getattr(signal.getsignal(signal.SIGTERM), "__self__", None)
+    return getattr(server, "should_exit", None) is True
+
+
 async def _stream_news_events(request: Request, broadcaster: SSEBroadcaster):
     yield ": connected\n\n"
     next_keepalive_at = time.monotonic() + 30.0
 
     while True:
-        if await request.is_disconnected():
+        if _server_is_stopping() or await request.is_disconnected():
             return
 
         if not broadcaster.is_available:
@@ -112,7 +122,7 @@ async def _stream_news_events(request: Request, broadcaster: SSEBroadcaster):
             yield "event: ready\ndata: {}\n\n"
             next_keepalive_at = time.monotonic() + 30.0
             while True:
-                if await request.is_disconnected():
+                if _server_is_stopping() or await request.is_disconnected():
                     return
                 try:
                     message = await asyncio.wait_for(listener_queue.get(), timeout=1.0)

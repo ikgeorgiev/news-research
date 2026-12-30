@@ -20,6 +20,7 @@ if ($StartDb) {
 # directory isolated while sharing this terminal for logs and Ctrl+C.
 $shell = (Get-Process -Id $PID).Path
 $servers = @{}
+$failed = $false
 try {
     Write-Host "Starting backend and frontend. Press Ctrl+C to stop both."
     foreach ($name in "backend", "frontend") {
@@ -36,6 +37,7 @@ try {
     while ($true) {
         foreach ($name in $servers.Keys) {
             if ($servers[$name].HasExited) {
+                $failed = $true
                 throw "The $name stopped (exit code $($servers[$name].ExitCode)). See the output above."
             }
         }
@@ -43,9 +45,10 @@ try {
     }
 }
 finally {
-    # Ctrl+C also reaches the servers. Allow Uvicorn's five-second shutdown
-    # timeout before forcing cleanup. Skip the wait if a helper failed.
-    $graceMs = if ($servers.Count -eq 2 -and $servers.Values.HasExited -notcontains $true) { 6000 } else { 0 }
+    # Ctrl+C also reaches the servers. The backend then finishes the downloads it
+    # has started, which can take several seconds. Allow that before forcing
+    # cleanup. Skip the wait if a helper failed.
+    $graceMs = if ($servers.Count -eq 2 -and -not $failed) { 15000 } else { 0 }
     foreach ($server in $servers.Values) {
         if (-not $server.WaitForExit($graceMs)) {
             # Include npm, Next.js and Uvicorn's reload workers on Windows.

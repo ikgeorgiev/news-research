@@ -10,14 +10,17 @@ import time
 
 DEV_SERVER = Path(__file__).parents[1] / "scripts" / "dev_server.py"
 
+# Notes the flag that tells the real app's open event streams to end.
 APP = """
 import os
+import signal
 
 async def app(scope, receive, send):
     for _ in ("startup", "shutdown"):
         event = (await receive())["type"]
+        stopping = signal.getsignal(signal.SIGTERM).__self__.should_exit
         with open("events.txt", "a") as events:
-            events.write(f"{event} {os.getpid()}\\n")
+            events.write(f"{event} {os.getpid()} {stopping}\\n")
         await send({"type": f"{event}.complete"})
 """
 
@@ -86,6 +89,6 @@ def test_reload_restarts_only_the_backend(tmp_path):
     old, new = events()[0][1], events()[2][1]
     assert old != new
     assert events() == [
-        ("lifespan.startup", old), ("lifespan.shutdown", old),
-        ("lifespan.startup", new), ("lifespan.shutdown", new),
+        ("lifespan.startup", old, "False"), ("lifespan.shutdown", old, "True"),
+        ("lifespan.startup", new, "False"), ("lifespan.shutdown", new, "True"),
     ]

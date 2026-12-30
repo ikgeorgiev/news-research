@@ -22,7 +22,9 @@ class Server(uvicorn.Server):
         self.stop = spawn.Event()
 
     async def on_tick(self, counter: int) -> bool:
-        return await super().on_tick(counter) or self.stop.is_set()
+        # Ctrl+C sets this too. Open event streams end when they see it.
+        self.should_exit = self.should_exit or self.stop.is_set()
+        return await super().on_tick(counter)
 
 
 class Reloader(ChangeReload):

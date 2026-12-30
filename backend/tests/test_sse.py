@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
+import uvicorn
 
 from app.routes.sse import _client_ip, _stream_news_events, sse_router
 from app.sse import SSEBroadcaster, SSEConnectionLimiter
@@ -102,6 +103,28 @@ def test_sse_stream_sends_unavailable_when_broadcaster_goes_down():
         assert unavailable_message == "event: unavailable\ndata: {}\n\n"
 
     asyncio.run(run_check())
+
+
+@pytest.mark.parametrize("is_available", [True, False])
+def test_sse_stream_ends_when_the_server_stops(is_available):
+    server = uvicorn.Server(uvicorn.Config("app.main:app"))
+
+    async def run_check():
+        stream = _stream_news_events(FakeRequest(), FakeBroadcaster(is_available))
+        rest = asyncio.create_task(_read_all(stream))
+        await asyncio.sleep(0.1)
+        assert not rest.done()
+
+        server.should_exit = True  # Uvicorn's signal handler does this.
+        messages = await asyncio.wait_for(rest, timeout=3.0)
+        assert messages[0] == ": connected\n\n"
+
+    with server.capture_signals():
+        asyncio.run(run_check())
+
+
+async def _read_all(stream):
+    return [message async for message in stream]
 
 
 def test_sse_connection_limiter_enforces_per_ip_cap():
