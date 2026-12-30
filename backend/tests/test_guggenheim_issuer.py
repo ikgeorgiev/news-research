@@ -116,6 +116,18 @@ def test_discovery_tags_cadence_and_duplicate(setup):
     assert db.scalar(select(func.count()).select_from(Article)) == 1
 
 
+def test_a_failed_look_does_not_cost_the_next_one_a_minute_later(setup, monkeypatch):
+    db, run, _ = setup
+
+    def too_slow(*_):
+        raise TimeoutError
+
+    monkeypatch.setattr(article_ingest, "_fetch_issuer_feed", too_slow)
+    assert run()["status"] == "failed"
+    pause = to_utc(db.scalar(select(FeedPollState)).backoff_until) - datetime.now(timezone.utc)
+    assert timedelta(seconds=25) < pause <= timedelta(seconds=30)
+
+
 @pytest.mark.parametrize("status", [401, 403, 404, 429])
 def test_terminal_and_retry_after(setup, monkeypatch, status):
     db, run, _ = setup

@@ -8,12 +8,16 @@ _client_lock = threading.Lock()
 _http_client: httpx.Client | None = None
 _feed_poll_client_lock = threading.Lock()
 _feed_poll_clients: dict[threading.Thread, httpx.Client] = {}
+# Two looks at a site are up to a minute apart. An open connection saves the next one the name
+# lookup, which takes some routers a second or more, and the handshake.
+_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=100)
 
 
 def _create_client(*, http2: bool) -> httpx.Client:
     return httpx.Client(
         follow_redirects=True,
         http2=http2,
+        limits=_LIMITS,
     )
 
 

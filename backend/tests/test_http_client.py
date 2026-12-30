@@ -15,6 +15,8 @@ def test_create_http_client_disables_http2_for_source_page_fetches(monkeypatch):
     client = http_client.create_http_client()
 
     assert client is not None
+    # Open connections have to last from one look to the next, a minute later.
+    assert captured.pop("limits").keepalive_expiry > 60
     assert captured == {
         "follow_redirects": True,
         "http2": False,
@@ -33,6 +35,7 @@ def test_create_feed_poll_client_keeps_http2_enabled(monkeypatch):
     client = http_client.create_feed_poll_client()
 
     assert client is not None
+    assert captured.pop("limits").keepalive_expiry > 60
     assert captured == {
         "follow_redirects": True,
         "http2": True,

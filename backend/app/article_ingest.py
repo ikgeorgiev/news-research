@@ -87,6 +87,9 @@ from app.ticker_extraction import (
 from app.utils import clean_summary_text, parse_datetime, sha256_str, to_utc
 
 logger = logging.getLogger(__name__)
+# The least time between two requests for an opt-in feed, in case the schedule ever asks more than
+# once a minute. A failed look costs only itself, unless the publisher asks for a longer pause.
+ISSUER_FEED_PAUSE = timedelta(seconds=30)
 
 # Local aliases kept for unit-test monkeypatching on app.article_ingest.
 _clamp_label = clamp_label
@@ -888,8 +891,7 @@ def ingest_feed(
                 db, source_id=source.id, feed_url=feed_url, context=settled_context, entries=settled_entries,
             )
         if issuer_feed_start is not None:
-            # A second limit, in case the schedule ever asks more than once a minute.
-            feed_state.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=30)
+            feed_state.backoff_until = datetime.now(timezone.utc) + ISSUER_FEED_PAUSE
     except Exception as exc:
         db.rollback()
         status = "failed"
@@ -912,7 +914,7 @@ def ingest_feed(
             else:
                 feed_state.backoff_until = max(
                     feed_state.backoff_until,
-                    retry_deadline(server_hint_seconds or 0, now_utc),
+                    retry_deadline(server_hint_seconds, now_utc) if server_hint_seconds else now_utc + ISSUER_FEED_PAUSE,
                 )
 
     if not is_routine_poll(status=status, items_inserted=committed_items_inserted, error=error_text):

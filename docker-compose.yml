@@ -32,6 +32,9 @@ services:
     logging: *logging
     # Downloads that have started may finish before it stops.
     stop_grace_period: 40s
+    # The container has no IPv6, and some routers need a second or more to say whether a site has it.
+    dns_opt:
+      - no-aaaa
     env_file:
       - ./.env
     environment:
