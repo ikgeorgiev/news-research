@@ -113,6 +113,32 @@ def test_fetch_feed_with_retries_enforces_total_deadline(monkeypatch):
     assert close_calls["count"] == 1
 
 
+@pytest.mark.parametrize("closed", [
+    httpx.RemoteProtocolError("Server disconnected"), httpx.ReadError("reset"), httpx.WriteError("reset"),
+])
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_connection_that_the_site_closed_since_the_last_look_is_replaced_once(monkeypatch, closed, times):
+    answers = iter([closed] * times + [FakeRssResponse()] * 2)
+    asked = []
+
+    def get(url, **_):
+        asked.append(url)
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("app.http_client.get_feed_poll_client", lambda: SimpleNamespace(get=get))
+    options = dict(feed_url="https://example.com/feed.xml", timeout_seconds=2, max_attempts=1,
+                   backoff_seconds=0, backoff_jitter_seconds=0)
+    if times == 1:
+        assert _fetch_feed_with_retries(**options).content == FakeRssResponse().content
+    else:
+        with pytest.raises(type(closed)):
+            _fetch_feed_with_retries(**options)
+    assert len(asked) == 2
+
+
 def test_get_feed_poll_client_retires_dead_worker_clients(monkeypatch):
     import app.http_client as http_client
 

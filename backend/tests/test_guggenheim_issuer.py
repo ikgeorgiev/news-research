@@ -11,7 +11,7 @@ from app import article_ingest, feed_runtime, ticker_extraction
 from app.config import Settings
 from app.database import Base
 from app.models import Article, ArticleTicker, FeedPollState, RawFeedItem, Source, Ticker
-from app.sources import build_source_feeds
+from app.sources import GLOBENEWSWIRE_FEEDS, build_source_feeds
 from app.ticker_context import load_ticker_context
 from app.utils import to_utc
 
@@ -49,8 +49,8 @@ def setup(monkeypatch):
         calls = []
 
         def fetch(url, timeout, headers):
-            assert url == ISSUER
-            calls.append(url)
+            assert url.lower() == ISSUER.lower()  # The site takes both spellings of "rssfeed".
+            calls.append(ISSUER)
             return httpx.Response(200, content=SAVED, request=httpx.Request("GET", url))
 
         monkeypatch.setattr(article_ingest, "_fetch_issuer_feed", fetch)
@@ -83,9 +83,9 @@ def test_default_and_explicit_enrollment(setup):
     def gn():
         return next(s for s in build_source_feeds(settings, db, now=PUB) if s.code == "globenewswire").feeds
 
-    assert [f.url for f in gn()] == [BROAD]
+    assert [f.url for f in gn()] == GLOBENEWSWIRE_FEEDS
     settings.guggenheim_issuer_feed_start = PUB
-    assert [(f.url, f.published_after) for f in gn()] == [(BROAD, None), (ISSUER, PUB)]
+    assert [(f.url, f.published_after) for f in gn()] == [*((url, None) for url in GLOBENEWSWIRE_FEEDS), (ISSUER, PUB)]
 
 
 @pytest.mark.parametrize("cutoff", [PUB, PUB + timedelta(seconds=1)])
@@ -114,6 +114,18 @@ def test_discovery_tags_cadence_and_duplicate(setup):
     db.commit()
     assert run()["items_inserted"] == 0 and len(calls) == 2
     assert db.scalar(select(func.count()).select_from(Article)) == 1
+
+
+def test_a_failed_look_does_not_cost_the_next_one_a_minute_later(setup, monkeypatch):
+    db, run, _ = setup
+
+    def too_slow(*_):
+        raise TimeoutError
+
+    monkeypatch.setattr(article_ingest, "_fetch_issuer_feed", too_slow)
+    assert run()["status"] == "failed"
+    pause = to_utc(db.scalar(select(FeedPollState)).backoff_until) - datetime.now(timezone.utc)
+    assert timedelta(seconds=25) < pause <= timedelta(seconds=30)
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 429])

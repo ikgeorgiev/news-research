@@ -124,13 +124,18 @@ def _get_feed_with_total_deadline(
     outcome: dict[str, object] = {}
     client = http_client.get_feed_poll_client()
 
+    def get() -> httpx.Response:
+        return client.get(feed_url, timeout=timeout_seconds, headers=headers)
+
     def worker() -> None:
         try:
-            response = client.get(
-                feed_url,
-                timeout=timeout_seconds,
-                headers=headers,
-            )
+            try:
+                response = get()
+            except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError):
+                if timed_out.is_set():
+                    raise
+                # The site had closed the connection that was kept open since the last look.
+                response = get()
             if timed_out.is_set():
                 close = getattr(response, "close", None)
                 if callable(close):

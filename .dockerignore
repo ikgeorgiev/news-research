@@ -18,4 +18,5 @@ backend/pytest-cache-files-*
 monitoring
 .tmp
 data/article-bodies
+data/news-trials
 data/*.sqlite*

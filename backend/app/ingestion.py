@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 from typing import Any, Callable, TypedDict
 
@@ -105,6 +106,10 @@ def _poll_feed(
         options["receipt_label"] = category
     elif source.code == "yahoo" and settings.globenewswire_category_start:
         options["receipt_label"] = "Yahoo Finance"
+    if feed.address is not None:
+        options["address"] = feed.address(datetime.now(timezone.utc))
+    if feed.read_entries is not None:
+        options["read_entries"] = feed.read_entries
     return ingest_feed(
         db,
         source=source,

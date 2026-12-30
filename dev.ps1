@@ -6,6 +6,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$inDocker = Get-NetTCPConnection -State Listen -LocalPort 3005, 8001 -ErrorAction SilentlyContinue |
+    Where-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName -match 'docker|wslrelay' }
+if ($inDocker) {
+    Write-Host "The app already runs in Docker. Run .\stop first, and .\start when you are done." -ForegroundColor Yellow
+    exit 1
+}
+
 if ($StartDb) {
     Push-Location $PSScriptRoot
     try {

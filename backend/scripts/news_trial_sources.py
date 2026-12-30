@@ -73,7 +73,8 @@ def build_routes(db, settings, candidate: str, batch_size: int):
     for source in build_source_feeds(settings, db):
         if source.code not in disabled:
             for i, feed in enumerate(source.feeds, start=1):
-                routes.append(Route(f"{source.code}-{i}", source.code, feed.url))
+                if feed.read_entries is None:  # The trial reads feeds, not list pages.
+                    routes.append(Route(f"{source.code}-{i}", source.code, feed.url))
     if all(r.source == candidate for r in routes):
         raise ValueError("The project has no enabled reference RSS feeds")
     return context, routes
