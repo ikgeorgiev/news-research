@@ -9,6 +9,7 @@ from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import finanznachrichten
 from app.constants import TITLE_DEDUP_WINDOW_HOURS
 from app.models import Article, RawFeedItem, Source
 from app.pg_utils import acquire_article_dedupe_locks
@@ -244,6 +245,19 @@ def upsert_article(
 
     if article is None:
         raise RuntimeError("article upsert failed to resolve target row")
+
+    if not created and source_code == finanznachrichten.CODE:
+        # It has no text, and the time is when it collected the release. The saved copy has better.
+        return article, False, matched_by_url
+    if not created and article.provider_name == finanznachrichten.NAME:
+        # That was only the first sign of the release. This copy takes its place, as if it had come first.
+        article.canonical_url, article.canonical_url_hash = canonical_url, url_hash
+        article.source_name, article.provider_name = source_name, provider_name
+        article.title, article.title_normalized_hash, article.cluster_key = title, title_hash, title_hash
+        article.summary, article.content_hash = summary, article_content_hash(title_hash, summary)
+        if not published_at_is_fallback:
+            article.published_at = published_at
+        return article, False, False
 
     if not created and (not matched_by_url or allow_url_match_overwrite):
         if matched_by_url:

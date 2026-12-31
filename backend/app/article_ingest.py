@@ -561,6 +561,7 @@ def ingest_feed(
     symbol_keywords: dict[str, SymbolKeywordProfile | frozenset[str]] | None = None,
     address: str | None = None,
     read_entries: Callable[[bytes, datetime], list[dict[str, str]]] | None = None,
+    pause: timedelta | None = None,
 ) -> IngestFeedResult:
     """Read one feed and save its releases. `feed_url` names the feed, `address` is what to ask now."""
     issuer_baseline_cutoff = None
@@ -614,7 +615,8 @@ def ingest_feed(
         if issuer_baseline_required and issuer_baseline_cutoff is None:
             conditional_headers = {}
         if read_entries is not None:
-            conditional_headers = {"Accept": "text/html"}
+            # A list is read in full each time. One with an address per look is a page, not a feed.
+            conditional_headers = {"Accept": "text/html"} if address else {}
         feed_fetch_timeout = (
             feed_poll_timeout_seconds
             if feed_poll_timeout_seconds is not None
@@ -624,8 +626,8 @@ def ingest_feed(
         # Release the connection: a slow publisher must not hold a transaction open.
         db.commit()
         fetch_started = time.perf_counter()
-        if issuer_feed_start is not None:
-            response = _fetch_issuer_feed(address or feed_url, feed_fetch_timeout, conditional_headers)
+        if issuer_feed_start is not None or pause is not None:
+            response = _fetch_issuer_feed(address or feed_url, feed_fetch_timeout, conditional_headers)  # Never asks twice.
         else:
             response = _fetch_feed_with_retries(
                 feed_url=address or feed_url,
@@ -906,6 +908,8 @@ def ingest_feed(
             max_seconds=failure_backoff_max_seconds,
             server_hint_seconds=server_hint_seconds,
         )
+        if pause is not None and server_hint_seconds:
+            feed_state.backoff_until = retry_deadline(server_hint_seconds, now_utc)  # In full, also above the usual cap.
         if issuer_feed_start is not None:
             # For the opt-in issuer feed, a refusal is terminal until operator review.
             response = getattr(exc, "response", None)
@@ -916,6 +920,11 @@ def ingest_feed(
                     feed_state.backoff_until,
                     retry_deadline(server_hint_seconds, now_utc) if server_hint_seconds else now_utc + ISSUER_FEED_PAUSE,
                 )
+
+    if pause is not None:
+        # The site's own limit. It holds after an error, a restart or a change of the clock, too.
+        now_utc = datetime.now(timezone.utc)
+        feed_state.backoff_until = max(to_utc(feed_state.backoff_until or now_utc), now_utc + pause)
 
     if not is_routine_poll(status=status, items_inserted=committed_items_inserted, error=error_text):
         db.add(IngestionRun(

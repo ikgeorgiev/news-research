@@ -73,7 +73,8 @@ def gnw_feeds(settings, db):
 
 
 def settings(**kwargs):
-    return Settings(_env_file=None,source_enable_yahoo=False,source_enable_prn=False,source_enable_bw=False,**kwargs)
+    return Settings(_env_file=None,source_enable_yahoo=False,source_enable_prn=False,source_enable_bw=False,
+        source_enable_finanznachrichten=False,**kwargs)
 
 
 @pytest.mark.parametrize('legacy_setting', [None, '2026-10-29T14:00:00+02:00', 'invalid-old-value'])

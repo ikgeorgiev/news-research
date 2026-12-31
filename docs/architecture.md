@@ -4,7 +4,7 @@ Detailed implementation notes for the CEF News Feed ingestion pipeline, reader a
 
 ## Ingestion & Scheduling
 
-- **Asked right after each minute:** Fund releases come out at whole minutes, so every feed has its own seconds after the minute (`FeedDef.seconds` in `app/sources.py`, `next_look` in `app/release_clock.py`). See [Release timing](#release-timing). `INGEST_COOLDOWN_SECONDS` stays the shortest pause between two polls of the same job. After a start every feed is asked at once.
+- **Asked right after each minute:** Fund releases come out at whole minutes, so every feed has its own seconds after the minute (`FeedDef.seconds` in `app/sources.py`, `next_look` in `app/release_clock.py`). See [Release timing](#release-timing). `INGEST_COOLDOWN_SECONDS` stays the shortest pause between two polls of the same job. After a start every feed is asked at once, except one with fixed minutes (`FeedDef.minutes`).
 - **Independent source schedules:** `SourceCoordinator` schedules each enabled wire source on its own within `INGESTION_MAX_WORKERS`, preserving per-feed/source controls. Feeds of one source that are asked at different seconds run as separate jobs. The feeds of one job run serially, and a feed that fails unexpectedly does not stop the feeds after it. When `INGESTION_PARALLEL_YAHOO=true`, Yahoo chunks schedule independently within the same worker budget, with due wire jobs prioritized over queued Yahoo chunks.
 - **One owner:** On PostgreSQL the coordinator holds an advisory lock for its lifetime, so a second copy of the app never polls the same feeds. SQLite has no such lock and polls one source at a time.
 - **Plan refresh & maintenance:** Source plans refresh every `SOURCE_PLAN_REFRESH_SECONDS` (default `30`). Maintenance tasks (post-ingestion remaps, stale revalidation, raw-feed pruning, and poll compaction) run on a single worker every `INGESTION_MAINTENANCE_SECONDS` (default `60`).
@@ -26,11 +26,13 @@ All 460 fund releases of the 120 days before 30 December 2026 carry a whole minu
 | PR Newswire, own list | 4 to 10 s, one in five later in that minute | 10 minutes per address | 6, 14, 26, 44 |
 | PR Newswire, feeds | up to 10 minutes | 10 minutes | 30 |
 | GlobeNewswire, feeds | mostly 45 to 75 s | 1 minute per address | 57 (RSS), 17 (Atom) |
+| ACCESS Newswire, FinanzNachrichten | at minute 2, 14, 26, 38 or 50 | 90 s or more | 10, only at minute 3 |
 | Other republisher listings | minutes | none | 20 |
 | Yahoo Finance | minutes | none | every 20 s, batches spread evenly |
 
 - **PR Newswire's list:** `app/prnewswire_list.py` reads the public [list of all releases](https://www.prnewswire.com/news-releases/news-releases-list/). Its server keeps each address for up to 10 minutes. The page accepts an hour and a day, and a day in the future returns the newest releases whatever the hour. The app takes 48 such addresses in turn, so it never asks for the same one twice within 10 minutes and always gets a new page. The list carries every company's news, so only releases that name a covered fund are saved (`split_fund_releases`), and law-firm notices are left out. No page is opened for the others. The list shows the first words of a release. When a feed brings the full summary later, it replaces the short text.
 - **GlobeNewswire's feeds:** Public Companies and Investment Services carry nearly all fund releases, so they are asked twice a minute, once as RSS and once as Atom. Both forms hold the same releases and links. The site keeps a copy of each address for a minute and accepts it in capital or small letters, so every minute the app uses the other spelling. Atom also gives the second of publication, which is dropped so that both copies of an entry stay equal.
+- **ACCESS Newswire's headlines:** FinanzNachrichten collects this wire every 12 minutes. Funds publish on the hour or a minute before it, so one look an hour finds their releases early. On 31 December 2026 the looks at minute 3 found three releases 6 to 7 minutes before FinancialContent listed them. For releases at other times the republishers are about as fast. See [ACCESS Newswire headlines](#access-newswire-headlines-source_enable_finanznachrichten).
 - **Connections:** PR Newswire, GlobeNewswire and Business Wire keep a connection open for more than a minute, so the next look needs no name lookup and no handshake (`app/http_client.py`). A connection that the site has closed is replaced at once. In Docker the backend does not ask for IPv6 addresses (`dns_opt` in `docker-compose.yml`), because some routers need a second or more to answer that question.
 - **One missed look:** After a failure a feed pauses for 10 to 30 seconds, so usually only that look is lost. A FinancialContent or MarketMinute listing is asked again at its next planned second. After repeated 404 responses the pause grows to 1, 2, 4 and 8 minutes, and the sixth in a row holds the route.
 
@@ -107,6 +109,12 @@ With `SOURCE_ENABLE_FINANCIALCONTENT_GNW=true`, the worker also polls FinancialC
 Both workers also poll the site’s ACCESS Newswire listing every minute, without another setting. ACCESS Newswire turns automatic readers away, so its own pages are never requested. Each copy ends with a link to the original press release, and the number in that link identifies the release. A copy is refused unless it names exactly one English original this way, and the release then arrives through Yahoo Finance as before. These releases display **FinancialContent · ACCESS Newswire** or **MarketMinute · ACCESS Newswire** and open the original publisher link.
 
 - FinancialContent and MarketMinute share these rules. Only the first listing ever read is a baseline, so releases that appear while the app is closed are still checked when it opens, up to four days after publication. A request interrupted by a crash is repeated after the restart. If a worker fails, for example while PostgreSQL restarts, it starts again after 30 seconds.
+
+### ACCESS Newswire headlines (`SOURCE_ENABLE_FINANZNACHRICHTEN`)
+
+On by default. Once an hour `app/finanznachrichten.py` reads [FinanzNachrichten's feed of this wire](https://www.finanznachrichten.de/rss-nachrichten-medien-access-newswire). The site's [rules](https://www.finanznachrichten.de/service/rss.htm) allow its headlines with a link to its own page in a new window, and ask for 10 minutes between two requests. So only the headline, the link and the time are kept, a request is never repeated, and `FeedDef.pause` keeps the 10 minutes after an error or a restart too.
+
+The feed carries every company's news, so only releases that name a covered fund are saved. They display **FinanzNachrichten · ACCESS Newswire** and use the existing alert settings. The first copy with the text, from FinancialContent, MarketMinute or Yahoo Finance, then takes the place of the headline in the same article. Its link, time and text replace the early ones, and there is no second alert. A release that is already saved is never changed by this feed.
 
 ### MarketMinute live feed
 

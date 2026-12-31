@@ -7,7 +7,7 @@ Local-first news and press-release aggregation platform for closed-end funds (CE
 - **Backend:** FastAPI + SQLAlchemy + Alembic + `httpx` (HTTP/2) + `trafilatura`
 - **Frontend:** Next.js 16 (App Router) + React 19
 - **Database:** PostgreSQL 16 (SQLite fallback for unit tests)
-- **Sources:** Yahoo Finance, PR Newswire, GlobeNewswire, Business Wire, plus opt-in FinancialContent and MarketMinute workers, which also bring ACCESS Newswire
+- **Sources:** Yahoo Finance, PR Newswire, GlobeNewswire, Business Wire, FinanzNachrichten (first headlines of ACCESS Newswire), plus opt-in FinancialContent and MarketMinute workers, which also bring ACCESS Newswire
 - **Observability:** Prometheus + Grafana (optional Docker Compose profile)
 
 ## Key Features

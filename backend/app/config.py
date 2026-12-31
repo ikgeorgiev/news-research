@@ -106,6 +106,7 @@ class Settings(BaseSettings):
     # Set to the UTC enrollment time to enable fresh Guggenheim issuer releases.
     guggenheim_issuer_feed_start: AwareDatetime | None = None
     source_enable_bw: bool = True
+    source_enable_finanznachrichten: bool = True
 
     # Admin/maintenance body-fetch timeout for article page scrapes
     # (/admin/revalidate, /admin/purge). Live ingestion uses the shorter

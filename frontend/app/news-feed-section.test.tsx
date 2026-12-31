@@ -14,6 +14,7 @@ it.each([
   { provider: "FinancialContent", wire: "GlobeNewswire", original: "https://www.globenewswire.com/news-release/2026/11/04/3395763/0/en/oxford-lane.html" },
   { provider: "MarketMinute", wire: "ACCESS Newswire", original: "https://www.accessnewswire.com/newsroom/en/closed-end-funds-and-trusts/section-19a-notice-1562884" },
   { provider: "FinancialContent", wire: "ACCESS Newswire", original: "https://www.accessnewswire.com/newsroom/en/closed-end-funds-and-trusts/section-19a-notice-1562884" },
+  { provider: "FinanzNachrichten", wire: "ACCESS Newswire", original: "https://www.finanznachrichten.de/nachrichten-2026-12/70483109-section-19-a-notice-200.htm" },
   { provider: "GlobeNewswire", wire: "GlobeNewswire - Industry News on Investment Services", original: "https://www.globenewswire.com/news-release/2026/12/11/3420244/0/en/herzfeld.html" },
   { provider: "GlobeNewswire", wire: "GlobeNewswire - Industry News on Financials", original: "https://www.globenewswire.com/news-release/2026/12/11/3420244/0/en/herzfeld.html" },
   { provider: "GlobeNewswire", wire: "GlobeNewswire - Management Statements", original: "https://www.globenewswire.com/news-release/2026/12/11/3420244/0/en/herzfeld.html" },
@@ -32,6 +33,7 @@ it.each([
     pendingNewItems={[]} readKeys={new Set()} toggleRead={vi.fn()} toggleSummary={toggle} viewMode="full" />)
   const headline = screen.getByRole("link", { name: item.title })
   expect(headline).toHaveAttribute("href", original)
+  expect(headline).toHaveAttribute("target", "_blank")
   if (provider === "GlobeNewswire") {
     const category = wire.split(" - ")[1].replace("Industry News on ", "")
     expect(screen.getByTitle(provider)).toHaveTextContent(`GlobeNewswire · ${category}`)
@@ -47,7 +49,7 @@ it.each([
   expect(markRead).toHaveBeenCalledTimes(2)
   expect(open).not.toHaveBeenCalled()
   // The row and its open summary both lead to the publisher.
-  const publisher = provider === "GlobeNewswire" ? provider : wire
+  const publisher = ["GlobeNewswire", "FinanzNachrichten"].includes(provider) ? provider : wire
   for (const link of screen.getAllByRole("link", { name: `Open ${publisher}: ${item.title}` })) {
     expect(link).toHaveAttribute("href", original)
     fireEvent.click(link)

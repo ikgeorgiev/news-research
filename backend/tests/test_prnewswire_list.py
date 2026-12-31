@@ -73,7 +73,8 @@ def test_every_look_of_12_minutes_has_its_own_address_even_after_a_restart(late)
 def newswire(db_session, monkeypatch):
     """PR Newswire with a changeable answer per address, and no other source."""
     seed_ticker(db_session, symbol="DNP", fund_name="DNP Select Income Fund Inc.")
-    config = Settings(_env_file=None, source_enable_yahoo=False, source_enable_gn=False, source_enable_bw=False)
+    disabled = {f"source_enable_{code}": False for code in ("yahoo", "gn", "bw", "finanznachrichten")}
+    config = Settings(_env_file=None, **disabled)
     feeds = build_source_feeds(config, db_session)
     seed_sources(db_session, feeds)
     answers, asked, pages = {}, [], []

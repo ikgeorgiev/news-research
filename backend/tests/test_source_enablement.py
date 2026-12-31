@@ -16,7 +16,7 @@ from app.sources import (
 
 
 def _settings(**overrides):
-    disabled = {f"source_enable_{code}": False for code in ("yahoo", "prn", "gn")}
+    disabled = {f"source_enable_{code}": False for code in ("yahoo", "prn", "gn", "finanznachrichten")}
     return Settings(_env_file=None, **{**disabled, **overrides})
 
 

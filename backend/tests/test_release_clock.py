@@ -25,6 +25,12 @@ def test_next_look_is_the_first_of_the_seconds_that_is_still_to_come(now, expect
     assert next_look(MINUTE + now, (8, 4)) == MINUTE + expected
 
 
+@pytest.mark.parametrize("now, expected", [(0, 190), (190, 190), (190.1, 2410), (2411, 3790), (3599.9, 3790)])
+def test_a_look_can_be_limited_to_certain_minutes_of_an_hour(now, expected):
+    hour = MINUTE - 5 * 60
+    assert next_look(hour + now, (10,), (40, 3)) == hour + expected
+
+
 def feeds(*seconds):
     return [FeedDef(f"https://example.invalid/{i}", seconds=(s,) if s else ()) for i, s in enumerate(seconds)]
 
@@ -37,6 +43,8 @@ def test_feeds_asked_at_different_seconds_are_separate_jobs():
     ]
     assert list(plan)[-1] == "businesswire" and all(key.startswith("prnewswire/") for key in list(plan)[:2])
     assert len(wire.feeds) == 3
+    hourly = [FeedDef("https://example.invalid/hourly", seconds=(6,), minutes=(3,)), *feeds(6)]
+    assert len(source_plan([SourceFeed("prnewswire", "PR Newswire", "", hourly)], False)) == 2
     yahoo = SourceFeed("yahoo", "Yahoo Finance", "", feeds(0, 7, 14))
     assert list(source_plan([yahoo], False)) == ["yahoo"] and len(source_plan([yahoo], True)) == 3
 
@@ -63,8 +71,8 @@ def test_no_address_is_asked_again_while_the_site_still_keeps_its_old_copy(db_se
 def test_yahoo_requests_are_spread_evenly(db_session):
     for number in range(23):
         seed_ticker(db_session, symbol=f"AA{chr(65 + number)}", fund_name=f"Example Fund {number}")
-    config = Settings(_env_file=None, yahoo_chunk_size=5, source_enable_prn=False, source_enable_gn=False, source_enable_bw=False)
-    [yahoo] = build_source_feeds(config, db_session)
+    config = Settings(_env_file=None, yahoo_chunk_size=5)
+    [yahoo] = [source for source in build_source_feeds(config, db_session) if source.code == "yahoo"]
     seconds = sorted(second for feed in yahoo.feeds for second in feed.seconds)
     assert len(yahoo.feeds) == 5 and seconds == [4 * look for look in range(15)]
 

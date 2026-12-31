@@ -367,6 +367,27 @@ describe("Page refresh requests", () => {
     await waitFor(() => expect(article).toHaveClass("read"))
   })
 
+  it("keeps an article read when its full text brings another link", async () => {
+    const answer = (keys: string[]) => mockedApi.fetchNews.mockResolvedValue({
+      items: keys.map((readKey, id) => makeNewsItem({ id: id + 1, readKey, title: `Notice ${id + 1}`, provider: "FinanzNachrichten",
+        source: "ACCESS Newswire", tickers: [] })),
+      next_cursor: null, meta: { count: 2, limit: 40, sort: "latest" },
+      global_summary: { total: 2, tracked_ids: [1, 2], tracked_read_keys: keys, tracked_limit: 100 },
+    })
+    const row = async (title: string) => (await screen.findByRole("link", { name: title })).closest("article")
+    answer(["headline-1", "headline-2"])
+    render(<Page />)
+    expect(await row("Notice 1")).toHaveClass("unread")
+    fireEvent.click(screen.getAllByTitle("Mark as read")[0])
+    expect(await row("Notice 1")).toHaveClass("read")
+    answer(["release-1", "release-2"])
+    fireEvent.click(screen.getByTitle("Refresh Data"))
+    await waitFor(() => expect(mockedLocalStorage.persistJson).toHaveBeenLastCalledWith("readNewsKeys", ["release-1"]))
+    expect(await row("Notice 1")).toHaveClass("read")
+    expect(await row("Notice 2")).toHaveClass("unread")
+    expect(screen.getByText(/1 Unread \/ 2 Total/)).toBeInTheDocument()
+  })
+
   it("redraws only the row of the article that is opened, marked or closed", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }))
     mockedApi.fetchNews.mockResolvedValue({

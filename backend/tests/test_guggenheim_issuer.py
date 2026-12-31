@@ -187,6 +187,7 @@ def test_application_cycle_passes_activation_cutoff(setup, monkeypatch):
         source_enable_yahoo=False,
         source_enable_bw=False,
         source_enable_prn=False,
+        source_enable_finanznachrichten=False,
         guggenheim_issuer_feed_start=PUB,
     )
     monkeypatch.setattr(

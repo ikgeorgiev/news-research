@@ -44,10 +44,12 @@ def _poll_warning(row: Mapping[str, Any], now: datetime, cooldown: float) -> str
     grace = POLL_GRACE.total_seconds()
     if status == "polling" and age("started_at") >= grace:
         return "poll stuck for over 5 min"
-    if status == "queued" and age("queued_at") >= grace:
-        return "waiting for a worker for over 5 min"
     if row.get("consecutive_failures", 0) >= FAILURES_BEFORE_WARNING:
         return "polls repeatedly failing"
+    if row.get("next_look_at") and age("next_look_at") < grace:
+        return None  # It is asked only in certain minutes.
+    if status == "queued" and age("queued_at") >= grace:
+        return "waiting for a worker for over 5 min"
     if status == "error" and age("started_at") >= cooldown + grace:
         return "poll failed and has not recovered"
     if status in {"waiting", "error"} and age("finished_at") >= cooldown + grace:
@@ -78,7 +80,7 @@ def source_activity(scheduler, listings) -> list[SourceActivity]:
     activity = []
     for name, rows in groups.items():
         success = max((r["last_success_at"] for r in rows if r.get("last_success_at")), default=None)
-        status = "running" if success else "starting"
+        status = "running" if success else "waiting" if any(r.get("next_look_at") for r in rows) else "starting"
         if all(r.get("status") == "waiting" and set(r.get("feed_outcomes", {})) == {"skipped_backoff"} for r in rows):
             status = "backoff"
         activity.append(SourceActivity(source=name, status=status, last_success_at=success))

@@ -26,6 +26,7 @@ def settings(**overrides):
         _env_file=None,
         source_enable_bw=False,
         source_enable_prn=False,
+        source_enable_finanznachrichten=False,
         postcommit_enrichment_enabled=False,
         **overrides,
     )

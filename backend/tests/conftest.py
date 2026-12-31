@@ -32,7 +32,15 @@ def isolated_page_controls(monkeypatch):
         ), 'Unexpected network connection'
         return original_connect(self, address)
 
+    original_lookup = socket.getaddrinfo
+
+    def local_names_only(host, *args, **kwargs):
+        # On Windows asyncio connects without socket.connect, but it also looks the name up here.
+        assert host in {'127.0.0.1', 'localhost'}, 'Unexpected network connection'
+        return original_lookup(host, *args, **kwargs)
+
     monkeypatch.setattr(socket.socket, 'connect', test_network_only)
+    monkeypatch.setattr(socket, 'getaddrinfo', local_names_only)
     engine = create_engine('sqlite:///:memory:')
     SourcePageControl.__table__.create(engine)
     factory = sessionmaker(bind=engine)

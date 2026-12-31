@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import re
@@ -16,7 +16,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import http_client
+from app import finanznachrichten, http_client
 from app.page_access import PageOutcome, get_page_access, get_page_outcome, set_page_outcome
 from app.config import Settings
 from app.issuer_window import issuer_session
@@ -58,9 +58,13 @@ class FeedDef:
     published_after: datetime | None = None
     # Seconds after each whole minute when it is asked. Without them it is asked after every cooldown.
     seconds: tuple[float, ...] = ()
+    # Only in these minutes of each hour, and not at the start.
+    minutes: tuple[int, ...] = ()
+    # The least time between two requests that the site asks for.
+    pause: timedelta | None = None
     # The address to ask now, where a site answers a repeated address with a stored copy.
     address: Callable[[datetime], str] | None = None
-    # Reads a page of all news in place of a feed. Only releases that name a fund are kept.
+    # Reads a list of all news in place of a feed. Only releases that name a fund are kept.
     read_entries: Callable[[bytes, datetime], list[dict[str, str]]] | None = None
 
 
@@ -485,6 +489,19 @@ def build_source_feeds(settings: Settings, db: Session, *, now: datetime | None 
                 feeds=BUSINESSWIRE_FEEDS,
             )
         )
+
+    if settings.source_enable_finanznachrichten:
+        source_feeds.append(SourceFeed(
+            code=finanznachrichten.CODE, name=finanznachrichten.NAME, base_url=finanznachrichten.BASE,
+            feeds=[FeedDef(
+                url=finanznachrichten.ACCESS_NEWSWIRE,
+                article_source_name="ACCESS Newswire",
+                seconds=finanznachrichten.SECONDS,
+                minutes=finanznachrichten.MINUTES,
+                pause=finanznachrichten.PAUSE,
+                read_entries=finanznachrichten.read_entries,
+            )],
+        ))
 
     if settings.source_enable_financialcontent:
         # The application-owned FC worker handles bounded HTML discovery/body work.
