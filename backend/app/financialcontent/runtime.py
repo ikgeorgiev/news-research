@@ -28,7 +28,14 @@ from app.financialcontent.financialcontent_adapter import (
     parse_article,
 )
 from app.financialcontent.health import listing_health
-from app.financialcontent import accessnewswire, financialcontent_gnw, globenewswire, marketminute, marketminute_gnw
+from app.financialcontent import (
+    accessnewswire,
+    financialcontent_gnw,
+    globenewswire,
+    marketminute,
+    marketminute_gnw,
+    missed,
+)
 from app.financialcontent.listings import (
     ACN_LISTING,
     ACN_ROUTE,
@@ -59,6 +66,9 @@ LOOKS: dict[str, tuple[float, ...]] = {
     marketminute.ROUTE: (22, 45),
 }
 QUIET_LOOK = (20.0,)
+# The copy of one earlier release is read in the half of a minute when no listing is due.
+MISSED_LOOK = (35.0,)
+MISSED_IDLE_SECONDS = 600
 
 # 02:00 Kyiv is normally 7 PM in New York. Fund releases continue well past 5 PM there.
 LISTING_CLOSE_HOUR = 26
@@ -225,9 +235,12 @@ class FinancialContentWorker:
             timeout=15,
             follow_redirects=False,
             headers={"User-Agent": "cef-news/1.0 (local research reader)", "Accept": "text/html"},
-            limits=httpx.Limits(max_connections=2, max_keepalive_connections=2),
+            limits=httpx.Limits(max_connections=3, max_keepalive_connections=2),
         ) as client:
-            await asyncio.gather(self._discovery_loop(client), self._delivery_loop(client))
+            loops = [self._discovery_loop(client), self._delivery_loop(client)]
+            if self.source_code == "financialcontent":
+                loops.append(self._missed_loop(client))
+            await asyncio.gather(*loops)
         self.state = {**self.state, "status": "stopped"}
 
     async def _discovery_loop(self, client: httpx.AsyncClient | None) -> None:
@@ -338,6 +351,47 @@ class FinancialContentWorker:
             # Releases often come out several at a time, so the next one follows at once.
             await asyncio.sleep(0 if item else 0.2)
 
+    async def _missed_loop(self, client: httpx.AsyncClient) -> None:
+        """Give earlier releases their text, one a minute. No failure here may end the live readers."""
+        due = next_look(time.time(), MISSED_LOOK)
+        while not self.stop_event.is_set():
+            await asyncio.sleep(0.5)
+            if time.time() < due:
+                continue
+            due = next_look(time.time() + 1, MISSED_LOOK)
+            if not (self.source_enabled and self.session(datetime.now(timezone.utc))[0]):
+                continue
+            try:
+                if not await self.read_missed(client):
+                    due += MISSED_IDLE_SECONDS
+            except Exception:
+                logger.warning("The copy of an earlier release was not read", exc_info=True)
+
+    async def read_missed(self, client: httpx.AsyncClient) -> bool:
+        """Read one copy. Return whether there was one to read."""
+        assert self.store is not None
+        settled = self.store.settled_missed(time.time())
+        url = None if settled is None else await asyncio.to_thread(missed.next_copy, self.factory, settled)
+        if url is None:
+            return False
+        self.store.ask_missed(url, time.time())
+        outcome = None  # Without one the store allows another try later.
+        try:
+            content = await fetch_article(client, url)
+            outcome = await asyncio.to_thread(missed.fill_in, self.factory, url, content)
+        except (InvalidArticle, UnicodeError) as exc:
+            outcome = f"invalid: {exc}"
+        except ArticleUnavailable as exc:
+            now = datetime.now(timezone.utc)
+            if exc.status in {401, 403}:
+                outcome = str(exc.status)  # Ends these requests, not the live ones.
+            elif exc.status == 429 or exc.retry_after:
+                self.store.pause(exc.status, now.timestamp(), retry_deadline(exc.retry_after, now).timestamp())
+        if outcome:
+            self.store.finish_missed(url, outcome)
+        logger.info("financialcontent_missed %s %s", outcome or "not available", url)
+        return True
+
     async def process_body(self, client: httpx.AsyncClient, item: dict[str, Any]) -> None:
         assert self.store is not None
         reader = None
@@ -428,7 +482,9 @@ class FinancialContentWorker:
             return reader.prepare(body, item, self.selection_context()), received
         body = await fetch_article(client, item["url"])
         received = time.time()
-        entry = parse_article(body, article_url=item["url"], expected_title=item["title"])
+        entry = parse_article(
+            body, article_url=item["url"], expected_title=item["title"], context=self.selection_context()
+        )
         try:
             entry["_reader_document"] = build_reader_document(body, entry)
         except Exception as exc:

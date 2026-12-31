@@ -18,6 +18,9 @@ _TERMINAL_HTTP_STATUSES = frozenset({301, 302, 303, 307, 308, 400, 401, 403, 404
 # These listings sometimes return one 404 and then recover. Retry at the next planned
 # look, then after 1, 2, 4 and 8 minutes, and hold the route only if the page is still missing.
 _LISTING_404_LIMIT = 6
+# The copy of an earlier release is asked for up to three times, an hour apart.
+_MISSED_ATTEMPTS = 3
+_MISSED_PAUSE = 3600
 
 
 class Store:
@@ -96,6 +99,8 @@ class Store:
                     db.execute("ALTER TABLE mm_gnw_listing ADD COLUMN last_absent REAL")
             elif self.source_code == "financialcontent":
                 db.execute("CREATE TABLE IF NOT EXISTS fc_gnw_observation (url TEXT PRIMARY KEY, last_absent REAL)")
+                db.execute("CREATE TABLE IF NOT EXISTS fc_missed "
+                           "(url TEXT PRIMARY KEY, asked REAL NOT NULL, attempts INTEGER NOT NULL, outcome TEXT)")
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -436,3 +441,34 @@ class Store:
                 (state, error, max(now + delay, retry_until), item["url"]),
             )
             return True
+
+    def settled_missed(self, now: float) -> set[str] | None:
+        """Copies of earlier releases not to ask for now. None: the site wants no such requests."""
+        with self.connect() as db:
+            if self._gate(db, now):
+                return None
+            rows = db.execute("SELECT * FROM fc_missed").fetchall()
+        if any(row["outcome"] in {"401", "403"} for row in rows):
+            return None
+        return {
+            row["url"]
+            for row in rows
+            if row["outcome"] or row["attempts"] >= _MISSED_ATTEMPTS or now - row["asked"] < _MISSED_PAUSE
+        }
+
+    def ask_missed(self, url: str, now: float) -> None:
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO fc_missed VALUES(?, ?, 1, NULL) "
+                "ON CONFLICT(url) DO UPDATE SET asked=excluded.asked, attempts=attempts+1",
+                (url, now),
+            )
+
+    def finish_missed(self, url: str, outcome: str) -> None:
+        with self.connect() as db:
+            db.execute("UPDATE fc_missed SET outcome=? WHERE url=?", (outcome, url))
+
+    def pause(self, status: int, now: float, retry_until: float) -> None:
+        """The site asked for a pause, which also covers the listings."""
+        with self.connect() as db:
+            self._record_response(db, status, now, retry_until)

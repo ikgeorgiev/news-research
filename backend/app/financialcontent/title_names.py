@@ -1,7 +1,7 @@
-"""Fetch-only title recall from fresh registry names and reviewed name evidence.
+"""Fund names as releases spell them, from fresh registry names and reviewed name evidence.
 
-This module never assigns a ticker, changes the universe, or delivers an article.
-The existing body/original-wire/ticker/deduplication checks remain authoritative.
+A name in a headline only decides which release is read. A ticker needs more: a name counts
+towards it only in a table row that also holds the symbol.
 """
 
 from functools import lru_cache
@@ -20,6 +20,8 @@ REPLACEMENTS = {
     "tru": "trust",
     "grd": "grade",
     "invstm": "investment",
+    "emerg": "emerging",
+    "mkts": "markets",
     "opp": "opportunities",
     "opps": "opportunities",
     "opportunity": "opportunities",
@@ -161,9 +163,9 @@ def matching_name(title_words, name):
                 "advisors",
             }:
                 continue
-            if n >= 3:
+            if n >= 3 or (i == 0 and phrase[-1] in {"fund", "trust"}):
                 return True
-            # Short names are allowed only at the start of a financial release,
+            # Other short names are allowed only at the start of a financial release,
             # not inside prose or as the prefix of a different company name.
             if i != 0 or not tail:
                 continue
@@ -211,6 +213,16 @@ def reviewed_aliases():
     data = json.loads(ALIASES_PATH.read_text(encoding="utf-8"))
     assert data["schema"] == 1
     return data
+
+
+@lru_cache(maxsize=4096)
+def spelled_names(symbol, fund_name, sponsor):
+    """The fund's registry name and its reviewed aliases, word by word without abbreviations."""
+    names = [fund_name]
+    for record in reviewed_aliases()["aliases"]:
+        if (record["symbol"], record["registry_fund_name"], record["registry_sponsor"]) == (symbol, fund_name, sponsor):
+            names.extend(record["aliases"])
+    return frozenset(spelled for name in names for spelled in variants(name))
 
 
 def expanded_candidate_reason(title, context):

@@ -33,7 +33,7 @@ from app.ticker_scoring import (
     collect_segment_hits,
     explicit_exchange_group_symbols,
     extract_entry_tickers,
-    extract_table_symbol_contexts_from_html,
+    extract_table_symbols_from_html,
     max_ticker_confidence,
     merge_ticker_hits,
     should_persist_entry,
@@ -154,9 +154,7 @@ def extract_source_html_tickers(
     merge_ticker_hits(hits, body_hits)
     hits = {symbol: hit for symbol, hit in hits.items() if hit[1] >= MIN_PERSIST_CONFIDENCE}
 
-    for symbol, table_context_text_lower in extract_table_symbol_contexts_from_html(
-        table_html, known_symbols
-    ).items():
+    for symbol, evidence in extract_table_symbols_from_html(table_html, known_symbols).items():
         profile = _coerce_symbol_keyword_profile(
             symbol_keywords.get(symbol) if symbol_keywords is not None else None
         )
@@ -164,7 +162,11 @@ def extract_source_html_tickers(
             CandidateEvidence(
                 symbol=symbol,
                 channel=EVIDENCE_CHANNEL_TABLE_SYMBOL,
-                table_context_text_lower=table_context_text_lower,
+                table_context_text_lower=" ".join(evidence.contexts),
+                # Shortened and changed names on PR Newswire have reviewed lists of their own, below.
+                table_rows=()
+                if config.table_match_type == "prn_table" or profile.reviewed_table_names
+                else tuple(evidence.rows),
             ),
             profile=profile,
             title_summary_text_lower=title_summary_text_lower,
@@ -200,7 +202,6 @@ _build_symbol_keywords = build_symbol_keywords
 _is_source_article_url = is_source_article_url
 _is_businesswire_article_url = is_businesswire_article_url
 _source_page_fetch_requires_network = source_page_fetch_requires_network
-_extract_table_symbol_contexts_from_html = extract_table_symbol_contexts_from_html
 _explicit_exchange_group_symbols = explicit_exchange_group_symbols
 _collect_segment_hits = collect_segment_hits
 _extract_entry_tickers = extract_entry_tickers
@@ -230,7 +231,7 @@ __all__ = [
     "extract_entry_tickers",
     "extract_source_fallback_tickers",
     "extract_source_html_tickers",
-    "extract_table_symbol_contexts_from_html",
+    "extract_table_symbols_from_html",
     "fetch_source_page_html",
     "is_businesswire_article_url",
     "is_source_article_url",

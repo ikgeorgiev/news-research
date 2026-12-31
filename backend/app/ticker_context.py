@@ -8,6 +8,7 @@ from typing import AbstractSet, Iterable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.financialcontent.title_names import spelled_names, words
 from app.models import Ticker
 from app.reviewed_table_rows import reviewed_table_names
 
@@ -91,6 +92,7 @@ _SHORT_SPONSOR_KEYWORD_STOPWORDS = frozenset(
 )
 _ALLOWED_TWO_CHAR_SPONSOR_KEYWORDS = frozenset({"c1"})
 _TIMEZONE_KEYWORD_EDGE_STOPWORDS = frozenset({"and", "of", "for", "the"})
+FORMER_NAME_PATTERN = re.compile(r"\(|\b(?:f/k/a|formerly(?: known as)?)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -107,6 +109,19 @@ class SymbolKeywordProfile:
     timezone_safe_phrases: frozenset[str] = frozenset()
     reviewed_table_names: frozenset[str] = frozenset()
     fund_legal_names: frozenset[str] = frozenset()
+    spelled_names: frozenset[tuple[str, ...]] = frozenset()
+
+    def is_fund_name(self, text: str) -> bool:
+        """Whether the text begins with this fund's name, current or former, once both are spelled out.
+
+        A long name can go on in the next table row, so its first three words are enough.
+        """
+        for part in FORMER_NAME_PATTERN.split(text):
+            spelled = words(part)
+            for name in self.spelled_names:
+                if spelled[: len(name)] == name or (len(spelled) >= 3 and name[: len(spelled)] == spelled):
+                    return True
+        return False
 
     def __contains__(self, item: object) -> bool:
         return item in self.all_keywords
@@ -135,6 +150,7 @@ class SymbolKeywordProfile:
                 and self.timezone_safe_phrases == other.timezone_safe_phrases
                 and self.reviewed_table_names == other.reviewed_table_names
                 and self.fund_legal_names == other.fund_legal_names
+                and self.spelled_names == other.spelled_names
             )
         if isinstance(other, (set, frozenset)):
             return self.all_keywords == frozenset(other)
@@ -171,6 +187,7 @@ def _profile_from_keyword_groups(
     override_keywords: AbstractSet[str] | None = None,
     reviewed_table_names: AbstractSet[str] | None = None,
     fund_legal_names: AbstractSet[str] | None = None,
+    spelled_names: AbstractSet[tuple[str, ...]] | None = None,
 ) -> SymbolKeywordProfile:
     fund_title_phrases_frozen = frozenset(fund_title_phrases or ())
     if override_keywords is not None:
@@ -184,6 +201,7 @@ def _profile_from_keyword_groups(
             timezone_safe_terms=override_terms,
             timezone_safe_phrases=_timezone_safe_phrases(override_phrases),
             fund_legal_names=frozenset(fund_legal_names or ()),
+            spelled_names=frozenset(spelled_names or ()),
         )
 
     fund_terms_frozen = frozenset(fund_terms or ())
@@ -205,6 +223,7 @@ def _profile_from_keyword_groups(
         timezone_safe_phrases=_timezone_safe_phrases(all_phrases),
         reviewed_table_names=frozenset(reviewed_table_names or ()),
         fund_legal_names=frozenset(fund_legal_names or ()),
+        spelled_names=frozenset(spelled_names or ()),
     )
 
 
@@ -378,6 +397,7 @@ def _build_symbol_keywords(
                 fund_title_phrases=_fund_title_phrase_variants(fund_name),
                 override_keywords=override_keywords,
                 fund_legal_names=_short_fund_legal_names(fund_name),
+                spelled_names=spelled_names(symbol.upper(), fund_name, sponsor),
             )
             continue
 
@@ -463,6 +483,7 @@ def _build_symbol_keywords(
             ),
             reviewed_table_names=reviewed_table_names(symbol.upper(), fund_name, sponsor),
             fund_legal_names=_short_fund_legal_names(fund_name),
+            spelled_names=spelled_names(symbol.upper(), fund_name, sponsor),
         )
     return result
 

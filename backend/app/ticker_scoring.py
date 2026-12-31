@@ -1,7 +1,7 @@
 """Pure CEF ticker matching, ambiguity classification, keyword validation, and table extraction."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 from urllib.parse import parse_qs, urlparse
 
@@ -44,6 +44,10 @@ EXCHANGE_GROUP_VALUE_PATTERN = re.compile(
     r"(?:[ \t\u00a0]*,?[ \t\u00a0]+(?:and|AND|&)[ \t\u00a0]+(?!AND\b|OR\b)[A-Z]{1,5})?"
 )
 PAREN_SYMBOL_PATTERN = re.compile(r"\(([A-Z]{1,5})\)")
+# A table cell with one symbol and at most a note or a footnote mark: "JRS", "QQQX (FYE 12/31)", "BCX 1".
+TABLE_SYMBOL_PATTERN = re.compile(r"([A-Z]{1,5})(?:\s*\([^()]*\))?(?:\s*(?:[*\u2020\u2021\u00a7\u00b9\u00b2\u00b3]+|\d{1,2}))?")
+FUND_NAME_CELL_PATTERN = re.compile(r"\b(?:fund|trust|company|inc|corp|corporation|income)\b", re.IGNORECASE)
+CLOSED_END_FUND_PATTERN = re.compile(r"\bclosed[-\s\u2010\u2011\u2013]end funds?\b")
 TOKEN_PATTERN = re.compile(r"\b[A-Z]{1,5}\b")
 TIME_CONTEXT_BEFORE_PATTERN = re.compile(
     r"\b\d{1,2}(?:(?::|\.)\d{2})\s*(?:a\.?m\.?|p\.?m\.?)?\s*(?:\(|\[)?\s*$"
@@ -150,6 +154,7 @@ class CandidateEvidence:
     channel: str
     timezone_context: bool = False
     table_context_text_lower: str = ""
+    table_rows: tuple[tuple[str, ...], ...] = ()
     local_context_text_lower: str = ""
 
 
@@ -175,17 +180,25 @@ def parse_context_symbols(feed_url: str) -> list[str]:
     return list(dict.fromkeys(symbols))
 
 
-def extract_table_symbol_contexts_from_html(
+@dataclass(slots=True)
+class TableEvidence:
+    """The rows that hold a symbol, and their text in lower case with the column headers."""
+
+    contexts: list[str] = field(default_factory=list)
+    rows: list[tuple[str, ...]] = field(default_factory=list)
+
+
+def extract_table_symbols_from_html(
     html_text: str,
     known_symbols: set[str],
-) -> dict[str, str]:
+) -> dict[str, TableEvidence]:
     table_pattern = re.compile(r"<table\b[^>]*>.*?</table>", flags=re.IGNORECASE | re.DOTALL)
     row_pattern = re.compile(r"<tr\b[^>]*>.*?</tr>", flags=re.IGNORECASE | re.DOTALL)
     cell_pattern = re.compile(
         r"<(td|th)\b[^>]*>(.*?)</\1>",
         flags=re.IGNORECASE | re.DOTALL,
     )
-    symbol_contexts: dict[str, list[str]] = {}
+    found: dict[str, TableEvidence] = {}
 
     for table_match in table_pattern.finditer(html_text):
         table_html = table_match.group(0)
@@ -201,9 +214,9 @@ def extract_table_symbol_contexts_from_html(
                 if not cell_text:
                     continue
                 row_texts.append(cell_text)
-                upper_text = cell_text.upper()
-                if upper_text in known_symbols and upper_text not in STOPWORDS:
-                    row_symbols.add(upper_text)
+                cell_symbol = TABLE_SYMBOL_PATTERN.fullmatch(cell_text)
+                if cell_symbol and cell_symbol[1] in known_symbols and cell_symbol[1] not in STOPWORDS:
+                    row_symbols.add(cell_symbol[1])
                 # Some distribution tables embed the exchange and ticker in
                 # the fund-name cell instead of using a separate symbol cell.
                 # Keep these as table candidates so normal fund validation
@@ -220,12 +233,11 @@ def extract_table_symbol_contexts_from_html(
             context_parts = header_texts + row_texts
             context_text_lower = " ".join(context_parts).lower().strip()
             for symbol in row_symbols:
-                symbol_contexts.setdefault(symbol, []).append(context_text_lower)
+                evidence = found.setdefault(symbol, TableEvidence())
+                evidence.contexts.append(context_text_lower)
+                evidence.rows.append(tuple(row_texts))
 
-    return {
-        symbol: " ".join(contexts).strip()
-        for symbol, contexts in symbol_contexts.items()
-    }
+    return found
 
 
 def is_timezone_token_in_time_context(text: str, start: int, end: int) -> bool:
@@ -263,6 +275,28 @@ def _standard_keyword_support(matched_keywords: frozenset[str]) -> bool:
     if any(len(keyword) <= 3 for keyword in matched_keywords):
         return True
     return len(matched_keywords) >= 2
+
+
+def _table_rows_identify_fund(
+    candidate: CandidateEvidence,
+    profile: SymbolKeywordProfile,
+    title_summary_matches: frozenset[str],
+    title_summary_text_lower: str,
+) -> bool:
+    """Whether the symbol's own rows say which fund it is.
+
+    A name in the row must be the fund's, with both spelled out: the registry has "Inc Opp" for
+    "Income Opportunities". A row with only the symbol and figures counts when the headline is
+    about closed-end funds and names the fund's sponsor.
+    """
+    named = [row for row in candidate.table_rows if any(map(FUND_NAME_CELL_PATTERN.search, row))]
+    if named:
+        return all(any(map(profile.is_fund_name, row)) for row in named)
+    return (
+        bool(candidate.table_rows)
+        and CLOSED_END_FUND_PATTERN.search(title_summary_text_lower) is not None
+        and bool(title_summary_matches & (profile.sponsor_terms | profile.sponsor_phrases))
+    )
 
 
 def _has_timezone_title_summary_support(
@@ -420,7 +454,9 @@ def accept_candidate(
             if _has_timezone_title_summary_support(profile, title_summary_matches):
                 return ("table_symbol", CONFIDENCE_TABLE_VALIDATED)
             return ("table_symbol", CONFIDENCE_UNVALIDATED)
-        if _standard_keyword_support(combined_matches | table_context_matches):
+        if _standard_keyword_support(combined_matches | table_context_matches) or _table_rows_identify_fund(
+            candidate, profile, title_summary_matches, title_summary_text_lower
+        ):
             return ("table_symbol", CONFIDENCE_TABLE_VALIDATED)
         return ("table_symbol", CONFIDENCE_UNVALIDATED)
 
