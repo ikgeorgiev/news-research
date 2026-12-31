@@ -15,8 +15,10 @@ from app.article_ingest import process_single_entry
 from app.article_matching import find_matching_article
 from app.constants import TITLE_DEDUP_WINDOW_HOURS
 from app.feed_entries import PreparedFeedEntry, prepare_feed_entries
+from app.financialcontent.listings import MAX_RELEASE_AGE
 from app.models import IngestionRun, RawFeedItem, Source
 from app.pg_utils import acquire_article_dedupe_locks
+from app.push_scopes import skip_alerts
 from app.raw_feed_items import _acquire_raw_item_locks
 from app.release_matching import businesswire_original_url, release_identity
 from app.sources import MARKETMINUTE_BASE, MARKETMINUTE_NAME
@@ -104,7 +106,6 @@ def deliver(
         if len(prepared) != 1:
             raise ValueError("Expected one validated article")
         item = prepared[0]
-        page_hits = None
         wire_name = "Business Wire"
         copied = release_identity(None, item.raw_guid, source_code)
         if source_code == "marketminute" or (copied and copied[0] != "businesswire"):
@@ -122,13 +123,17 @@ def deliver(
                 "accessnewswire": "ACCESS Newswire",
             }[identity[0]]
             item = replace(item, article_url=original, is_exact_source_url=False)
-            page_hits = {
-                symbol: (match_type, confidence)
-                for symbol, (match_type, confidence) in entry["_page_ticker_hits"].items()
-                if symbol in context.known_symbols
-            }
+            page_hits = entry["_page_ticker_hits"]
         else:
             guard_wire_identity(db, item, source.id)
+            # A page that was saved before an update of the app can lack them.
+            page_hits = entry.get("_page_ticker_hits")
+        if page_hits is not None:
+            page_hits = {
+                symbol: (match_type, confidence)
+                for symbol, (match_type, confidence) in page_hits.items()
+                if symbol in context.known_symbols
+            }
         source_id = source.id
         run = IngestionRun(source_id=source_id, feed_url=entry["link"], status="running", items_seen=1)
         db.add(run)
@@ -158,8 +163,11 @@ def deliver(
             )
         )
         article_id = raw.article_id if raw else None
+        changed = result.created_article or result.tickers_changed
+        if changed and time.time() - item.published_at.timestamp() > MAX_RELEASE_AGE:
+            skip_alerts(db, article_id)
         notification_started = time.perf_counter()
-        if (result.created_article or result.tickers_changed) and db.get_bind().dialect.name == "postgresql":
+        if changed and db.get_bind().dialect.name == "postgresql":
             # PG delivers this only if the article transaction commits. A failure rolls both back.
             db.execute(text("SELECT pg_notify('new_articles', :count)"), {"count": str(int(result.created_article))})
         notification_ms = (time.perf_counter() - notification_started) * 1000

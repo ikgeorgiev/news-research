@@ -314,6 +314,16 @@ def configure_push_scopes(db: Session, subscription: PushSubscription, scopes: d
     return seeded
 
 
+def skip_alerts(db: Session, article_id: int) -> None:
+    """Old news: no browser gets an alert for it, whatever it matches now or later."""
+    told = select(PushReceipt.subscription_id).where(PushReceipt.article_id == article_id)
+    for subscription_id in db.scalars(
+        select(PushSubscription.id).where(PushSubscription.active.is_(True), PushSubscription.id.not_in(told))
+    ).all():
+        db.add(PushReceipt(subscription_id=subscription_id, article_id=article_id))
+    db.flush()
+
+
 @contextmanager
 def without_new_alerts(db: Session, article_ids: list[int]) -> Iterator[None]:
     """Matches added to saved articles are history. Alerts that were already pending still go out."""

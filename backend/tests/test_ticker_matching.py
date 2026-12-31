@@ -4,10 +4,10 @@ import pytest
 from app.article_ingest import _clamp_label
 from app.ticker_extraction import (
     _extract_entry_tickers,
-    _extract_table_symbol_contexts_from_html,
     _is_businesswire_article_url,
     _is_source_article_url,
     _should_persist_entry,
+    extract_table_symbols_from_html,
 )
 
 
@@ -139,10 +139,12 @@ def test_table_symbols_use_column_headers_and_their_own_row():
     </table>
     """
 
-    assert _extract_table_symbol_contexts_from_html(html, known) == {
-        "DSM": "fund ticker bny mellon strategic municipal bond fund dsm",
-        "LEO": "fund ticker bny mellon strategic municipals leo",
+    found = extract_table_symbols_from_html(html, known)
+    assert {symbol: evidence.contexts for symbol, evidence in found.items()} == {
+        "DSM": ["fund ticker bny mellon strategic municipal bond fund dsm"],
+        "LEO": ["fund ticker bny mellon strategic municipals leo"],
     }
+    assert found["LEO"].rows == [("BNY Mellon Strategic Municipals", "LEO")]
 
 def test_is_businesswire_article_url_allows_expected_hosts():
     assert _is_businesswire_article_url("https://www.businesswire.com/news/home/abc")

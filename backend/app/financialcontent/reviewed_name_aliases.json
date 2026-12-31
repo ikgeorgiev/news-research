@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "purpose": "Body-fetch hints only, guarded by active symbol and exact fresh registry name and sponsor. Never map predecessor symbols to a merger survivor.",
+  "purpose": "Body-fetch hints, and names to compare with the one beside a ticker in a table row; guarded by active symbol and exact fresh registry name and sponsor. Never map predecessor symbols to a merger survivor.",
   "aliases": [
     {
       "symbol": "XFLT",
@@ -772,6 +772,36 @@
         "article_id": 592,
         "date": "2026-06-08",
         "note": "Exact survivor rename only. Do not alias acquired CMU/CXE/CXH to MFM. Separate release from corrected June22 MMT release."
+      }
+    },
+    {
+      "symbol": "RMI",
+      "registry_fund_name": "RiverNorth Opp Muni Income Fund Inc",
+      "registry_sponsor": "RiverNorth Capital Management, LLC",
+      "aliases": [
+        "RiverNorth Opportunistic Municipal Income Fund"
+      ],
+      "evidence": {
+        "source_url": "http://www.businesswire.com/news/home/20260701005242/en/RiverNorth-Closed-End-Funds-Declare-Monthly-Distributions",
+        "date": "2026-07-01 20:30:00+00:00",
+        "quote": "RiverNorth Opportunistic Municipal Income Fund, Inc. | RMI",
+        "tier": "primary_wire_table_row",
+        "article_id": 825
+      }
+    },
+    {
+      "symbol": "RMMZ",
+      "registry_fund_name": "RiverNorth Manage Dur Muni Inc Fd II Inc",
+      "registry_sponsor": "RiverNorth Capital Management, LLC",
+      "aliases": [
+        "RiverNorth Managed Duration Municipal Income Fund II"
+      ],
+      "evidence": {
+        "source_url": "http://www.businesswire.com/news/home/20260701005242/en/RiverNorth-Closed-End-Funds-Declare-Monthly-Distributions",
+        "date": "2026-07-01 20:30:00+00:00",
+        "quote": "RiverNorth Managed Duration Municipal Income Fund II, Inc. | RMMZ",
+        "tier": "primary_wire_table_row",
+        "article_id": 825
       }
     }
   ],

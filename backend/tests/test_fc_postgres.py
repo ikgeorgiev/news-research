@@ -10,10 +10,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 from app import article_ingest
 from app.pg_utils import to_psycopg_conninfo
-from app.models import Article, ArticleTicker, RawFeedItem, Source
+from app.models import Article, ArticleBody, ArticleTicker, PushReceipt, PushSubscription, RawFeedItem, Source
 from tests.helpers import call_ingest, seed_source, seed_ticker
+from app.financialcontent import missed
 from app.financialcontent.delivery import deliver
 from tests.test_fc_delivery import saved_entry
+from tests.test_missed_releases import BNY_DAY, BNY_NUMBER, BNY_PAGE, BNY_TITLE, BNY_URL, release, symbols
 
 
 @pytest.fixture
@@ -114,3 +116,31 @@ def test_failed_commit_does_not_publish_or_notify(database, monkeypatch):
     with factory() as db:
         assert db.scalar(select(func.count()).select_from(Article)) == 0
         assert db.scalar(select(func.count()).select_from(RawFeedItem)) == 0
+
+
+def test_an_earlier_release_is_repaired_in_place_even_twice_at_once(database):
+    factory, listener = database
+    with factory() as db:
+        seed_ticker(db, symbol="DSM", fund_name="BNY Mellon Strategic Muni Bond", sponsor="BNY Mellon")
+        seed_ticker(db, symbol="LEO", fund_name="BNY Mellon Strategic Municipals", sponsor="BNY Mellon")
+        db.add(PushSubscription(
+            endpoint="https://example.invalid/browser", key_p256dh="key", key_auth="auth", manage_token_hash="token",
+            alert_scopes_json={"include_all_news": True}, last_notified_json={}, active=True, receipts_initialized=True,
+        ))
+        article_id = release(db, BNY_NUMBER, BNY_TITLE, BNY_DAY)
+    assert missed.next_copy(factory, set()) == BNY_URL
+    gate = threading.Barrier(2)
+
+    def repair(_):
+        gate.wait(timeout=3)
+        return missed.fill_in(factory, BNY_URL, BNY_PAGE)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(repair, range(2))) == ["already_archived", "archived"]
+    assert missed.next_copy(factory, set()) is None
+    with factory() as db:
+        assert symbols(db, article_id) == {"DSM", "LEO"}
+        assert [db.scalar(select(func.count()).select_from(table)) for table in (Article, ArticleBody, PushReceipt)] == [1, 1, 1]
+        assert db.scalar(select(PushReceipt.sent_at)) is None
+    # Open screens load the new symbols, but nothing counts as a new article.
+    assert [n.payload for n in listener.notifies(timeout=0.5, stop_after=2)] == ["0", "0"]

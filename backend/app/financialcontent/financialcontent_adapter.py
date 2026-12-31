@@ -9,6 +9,11 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from lxml import html
+
+from app.sources import PAGE_FETCH_CONFIGS
+from app.ticker_extraction import extract_entry_tickers, extract_source_html_tickers, merge_ticker_hits
+
 MAX_BYTES = 1024 * 1024
 WALL_TIMEOUT_SECONDS = 15
 HOST = 'markets.chroniclejournal.com'
@@ -83,8 +88,28 @@ class ArticleHTML(HTMLParser):
             self.depth = max(0, self.depth - 1)
 
 
-def parse_article(content, *, article_url, expected_title, expected_wire_key=None):
-    """Emit a normal feed entry with body evidence and the original wire identity."""
+def page_ticker_hits(content, entry, context):
+    """Fund symbols from the text and from the tables, where the cells show which fund is meant."""
+    hits = extract_entry_tickers(
+        entry['title'], entry['summary'], entry['link'], entry['link'], context.known_symbols,
+        symbol_keywords=context.symbol_keywords,
+    )
+    page = html.fromstring(content, parser=html.HTMLParser(encoding='utf-8'))
+    for body in page.xpath('//div[@itemprop="articleBody"]'):
+        merge_ticker_hits(hits, extract_source_html_tickers(
+            entry['title'], '', entry['link'], '', context.known_symbols,
+            html.tostring(body, encoding='unicode', with_tail=False), PAGE_FETCH_CONFIGS['businesswire'],
+            symbol_keywords=context.symbol_keywords,
+        ))
+    return hits
+
+
+def parse_article(content, *, article_url, expected_title=None, expected_wire_key=None, context=None):
+    """Emit a normal feed entry with body evidence and the original wire identity.
+
+    A caller that expects no headline has to check the wire identity itself. With a ticker
+    context the entry also holds the fund symbols of the page.
+    """
     validate_url(article_url)
     if len(content) > MAX_BYTES:
         raise InvalidArticle('Article exceeds one MiB')
@@ -97,18 +122,19 @@ def parse_article(content, *, article_url, expected_title, expected_wire_key=Non
     if len(documents) != 1 or parser.body_count != 1 or len(parser.wire_urls) != 1:
         raise InvalidArticle('Missing or ambiguous article metadata/body/original wire identity')
     metadata = documents[0]
-    title = ' '.join(unescape(metadata.get('headline', '')).split())
-    listing_title = ' '.join(unescape(expected_title).split())
-    if title != listing_title:
-        # Some JSON-LD headlines contain UTF-8 bytes decoded as Latin-1.
-        # Accept only an exact, reversible decoding to the observed listing.
-        try:
-            repaired = title.encode('latin-1').decode('utf-8')
-        except UnicodeError:
-            repaired = None
-        if repaired != listing_title:
+    headline = unescape(metadata.get('headline', ''))
+    # Some JSON-LD headlines contain UTF-8 bytes decoded as Latin-1. Undo exactly that, and
+    # before the spaces are tidied, which would remove one of the two bytes of a no-break space.
+    try:
+        repaired = headline.encode('latin-1').decode('utf-8')
+    except UnicodeError:
+        repaired = headline
+    title = ' '.join(repaired.split())
+    if expected_title is not None:
+        listing_title = ' '.join(unescape(expected_title).split())
+        if listing_title not in {title, ' '.join(headline.split())}:
             raise InvalidArticle('Listing and article title mismatch')
-        title = repaired
+        title = listing_title
     try:
         published = datetime.fromisoformat(metadata['datePublished'].replace('Z', '+00:00'))
         if published.tzinfo is None:
@@ -123,12 +149,15 @@ def parse_article(content, *, article_url, expected_title, expected_wire_key=Non
     body = ' '.join(' '.join(parser.body_parts).split())
     if len(body) < 100:
         raise InvalidArticle('Article body is absent or too short')
-    return {
+    entry = {
         'id': wire_key, 'title': title, 'link': article_url,
         'published': published.astimezone(timezone.utc).isoformat(),
         'summary': body, 'language': 'en',
         'source': {'title': 'Business Wire', 'href': original_url},
     }
+    if context is not None:
+        entry['_page_ticker_hits'] = page_ticker_hits(content, entry, context)
+    return entry
 
 
 async def fetch_article(client, url):
