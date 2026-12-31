@@ -110,6 +110,8 @@ def _poll_feed(
         options["address"] = feed.address(datetime.now(timezone.utc))
     if feed.read_entries is not None:
         options["read_entries"] = feed.read_entries
+    if feed.pause is not None:
+        options["pause"] = feed.pause
     return ingest_feed(
         db,
         source=source,

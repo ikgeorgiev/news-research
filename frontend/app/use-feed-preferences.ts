@@ -1,6 +1,6 @@
 "use client"
 
-import { MouseEvent, useCallback, useEffect, useMemo, useState } from "react"
+import { MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { fetchNewsIds } from "@/lib/api"
 import { persistJson, persistValue, readEnumValue, readJson } from "@/lib/local-storage"
@@ -70,6 +70,18 @@ export function useFeedPreferences({
     () => mergeUniqueNewsItems(items, pendingNewItems),
     [items, pendingNewItems]
   )
+
+  // A release can come first as a headline and get its original link, and so another key, with the full text.
+  const keysById = useRef(new Map<number, string>())
+  useEffect(() => {
+    const changed = new Map<string, string>()
+    for (const { id, read_key: key } of trackedUnreadItems) {
+      const before = keysById.current.get(id)
+      if (before && before !== key) changed.set(before, key)
+      keysById.current.set(id, key)
+    }
+    if (changed.size) setReadKeys(previous => new Set(Array.from(previous, key => changed.get(key) ?? key)))
+  }, [trackedUnreadItems])
 
   const trackedUnreadKeys = useMemo(
     () => mergeUniqueIds(

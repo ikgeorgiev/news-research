@@ -32,7 +32,9 @@ export const FeedRow = memo(function FeedRow({
   selectedSymbol, sort, toggleRead, toggleSummary,
 }: FeedRowProps) {
   const link = articleLink(item)
-  const publisher = link?.original && item.provider !== link.publisher ? link.publisher : undefined
+  // FinanzNachrichten has a page of its own for each release of another wire.
+  const wire = link?.original ? link.publisher : item.provider === "FinanzNachrichten" ? item.source : undefined
+  const publisher = wire !== item.provider ? wire : undefined
   const category = item.provider === "GlobeNewswire"
     ? item.source.match(/^GlobeNewswire - (?:Industry News on )?(Investment Services|Financials|Management Statements)$/)?.[1]
     : undefined

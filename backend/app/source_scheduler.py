@@ -4,9 +4,10 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 import copy
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
+import math
 import threading
 import time
 from typing import Any, Callable
@@ -43,13 +44,13 @@ ScheduledSource = SourceFeed | ScheduledChunk
 
 
 def source_plan(sources: list[SourceFeed], parallel_yahoo: bool) -> dict[str, ScheduledSource]:
-    """One job per source, split where its feeds are asked at different seconds."""
+    """One job per source, split where its feeds are asked at different times."""
     plan: dict[str, ScheduledSource] = {}
     for source in sources:
         yahoo = source.code == "yahoo"
         jobs: dict[object, list[FeedDef]] = {}
         for feed in source.feeds:
-            group = (feed.url if parallel_yahoo else None) if yahoo else feed.seconds
+            group = (feed.url if parallel_yahoo else None) if yahoo else (feed.seconds, feed.minutes)
             jobs.setdefault(group, []).append(feed)
         if len(jobs) == 1 and not (yahoo and parallel_yahoo):
             plan[source.code] = source
@@ -62,14 +63,17 @@ def source_plan(sources: list[SourceFeed], parallel_yahoo: bool) -> dict[str, Sc
     return plan
 
 
+def first_feed(job: ScheduledSource) -> FeedDef:
+    """All feeds of a job have the same times."""
+    return (job.source if isinstance(job, ScheduledChunk) else job).feeds[0]
+
+
 def next_due(job: ScheduledSource | None, earliest: float) -> float:
     """When to ask again, in monotonic time: at the job's next second, or as soon as the pause is over."""
-    source = job.source if isinstance(job, ScheduledChunk) else job
-    seconds = source.feeds[0].seconds if source is not None else ()
-    if not seconds:
+    if job is None or not first_feed(job).seconds:
         return earliest
     clock = time.time() - time.monotonic()
-    return next_look(earliest + clock, seconds) - clock
+    return next_look(earliest + clock, first_feed(job).seconds, first_feed(job).minutes) - clock
 
 
 class SourceCoordinator:
@@ -116,6 +120,14 @@ class SourceCoordinator:
                     "source": source.code, "name": getattr(source, "name", source.code),
                     "status": "queued", "queued_at": now,
                 })
+
+    def _next_due(self, key: str, job: ScheduledSource | None, earliest: float) -> float:
+        due = next_due(job, earliest)
+        if job is not None and first_feed(job).minutes:
+            # Its looks are up to an hour apart, which is not a delay.
+            wait = timedelta(seconds=due - time.monotonic())
+            self._update(key, next_look_at=(datetime.now(timezone.utc) + wait).isoformat())
+        return due
 
     def _finish_poll(self, key: str, *, success: bool, **values: Any) -> None:
         now = datetime.now(timezone.utc).isoformat()
@@ -219,7 +231,7 @@ class SourceCoordinator:
                             next_heartbeat = now + 2.0
                         for code, future in list(active.items()):
                             if future.done():
-                                due[code] = next_due(plan.get(code), future.result() + cooldown)
+                                due[code] = self._next_due(code, plan.get(code), future.result() + cooldown)
                                 del active[code]
                         if now >= next_refresh:
                             sync = self._plan()
@@ -233,6 +245,10 @@ class SourceCoordinator:
                             next_refresh = now + refresh_interval
                             for code in set(due) - set(plan) - set(active):
                                 due.pop(code)
+                            for code, job in plan.items():
+                                # Waits for its minute at the start, and by the clock again after the computer slept.
+                                if first_feed(job).minutes and code not in active and due.get(code, math.inf) > now + 1:
+                                    due[code] = self._next_due(code, job, now)
                         if maintenance is not None and maintenance.done():
                             try:
                                 maintenance.result()

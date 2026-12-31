@@ -51,6 +51,7 @@ from app.financialcontent.title_names import load_selection_context
 from app.models import Source
 from app.page_access import retry_deadline
 from app.release_clock import next_look
+from app.sse import notify_new_articles
 
 logger = logging.getLogger(__name__)
 MAX_LISTING_BYTES = 4 * 1024 * 1024
@@ -442,6 +443,10 @@ class FinancialContentWorker:
                         result["article_id"],
                         entry if reader is None else {**entry, "_reader_document": reader},
                     )
+                    if archive_status == "archived" and not result["created"]:
+                        # Its headline was here before. An open reader can now show the text.
+                        with self.factory() as db:
+                            notify_new_articles(db, 0)
                 except Exception as exc:
                     archive_status = "error:" + type(exc).__name__
                 with self.store.connect() as db:
